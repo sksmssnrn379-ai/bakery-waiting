@@ -94,13 +94,11 @@ export default function CustomerPage() {
     setSession(sess);
 
     if (!sess || !sess.is_open) {
-      // 영업이 종료되었거나 오픈 전이면 대기 정보 초기화 및 비노출
       clearQueueState();
       setBreads([]);
       return;
     }
 
-    // 영업중일 때: 저장된 회차 ID가 없거나 현재 회차와 다르면 이전 번호 삭제
     const savedSessionId = localStorage.getItem('mySessionId');
     if (!savedSessionId || Number(savedSessionId) !== sess.id) {
       if (localStorage.getItem('myQueueNum') || myQueueNum) {
@@ -108,9 +106,10 @@ export default function CustomerPage() {
       }
     }
 
+    // 온라인 전용 잔여 수량(online_remain_qty) 조회
     const { data: breadList } = await supabase
       .from('breads')
-      .select('id, name, price, remain_qty')
+      .select('id, name, price, online_remain_qty')
       .eq('session_id', sess.id)
       .order('id', { ascending: true });
     setBreads(breadList || []);
@@ -156,7 +155,6 @@ export default function CustomerPage() {
   useEffect(() => {
     const savedNum = localStorage.getItem('myQueueNum');
     const savedSessionId = localStorage.getItem('mySessionId');
-    // 회차 ID가 함께 저장된 유효한 기록만 초기 복원
     if (savedNum && savedSessionId) {
       setMyQueueNum(Number(savedNum));
       setLookupNum(savedNum);
@@ -175,7 +173,7 @@ export default function CustomerPage() {
 
   const totalSelectedQty = Object.values(cart).reduce((sum, q) => sum + q, 0);
 
-  const changeQty = (breadId: number, delta: number, maxQty: number) => {
+  const changeQty = (breadId: number, delta: number, maxOnlineQty: number) => {
     unlockAudio();
     if (delta > 0 && totalSelectedQty >= maxTotalQty) {
       return alert(`피크타임 원활한 운영을 위해 1회 최대 ${maxTotalQty}개까지만 예약할 수 있습니다.`);
@@ -188,7 +186,7 @@ export default function CustomerPage() {
         delete copy[breadId];
         return copy;
       }
-      if (next > maxQty) return prev;
+      if (next > maxOnlineQty) return prev;
       return { ...prev, [breadId]: next };
     });
   };
@@ -316,13 +314,12 @@ export default function CustomerPage() {
       )}
 
       <header className="bg-amber-600 text-white p-4 rounded-2xl shadow mb-4">
-        <h1 className="text-xl font-bold">갓구운 베이커리 예약</h1>
+        <h1 className="text-xl font-bold">갓구운 베이커리 모바일 예약</h1>
         <p className="text-xs text-amber-100 mt-0.5">
           {session ? `${session.title} (${session.is_open ? '영업중' : '영업종료'})` : '오픈 준비중'}
         </p>
       </header>
 
-      {/* 내 대기번호 조회 (영업중일 때만 표시) */}
       {session && session.is_open && (
         <section className="bg-white p-4 rounded-2xl shadow mb-4">
           <h2 className="font-bold text-sm text-gray-600 mb-2">내 대기 순서 확인</h2>
@@ -403,10 +400,9 @@ export default function CustomerPage() {
         </section>
       )}
 
-      {/* 오늘의 빵 목록 */}
       <section className="bg-white p-4 rounded-2xl shadow mb-4">
         <div className="flex justify-between items-center mb-3">
-          <h2 className="font-bold text-base">오늘의 빵 메뉴</h2>
+          <h2 className="font-bold text-base">오늘의 빵 메뉴 (온라인)</h2>
           <span className="text-xs text-amber-700 font-semibold bg-amber-100 px-2 py-0.5 rounded">
             1인 최대 {maxTotalQty}개 ({totalSelectedQty}/{maxTotalQty})
           </span>
@@ -419,7 +415,8 @@ export default function CustomerPage() {
         ) : (
           <div className="space-y-3">
             {breads.map((bread) => {
-              const isSoldOut = bread.remain_qty <= 0;
+              const onlineAvail = bread.online_remain_qty ?? 0;
+              const isSoldOut = onlineAvail <= 0;
               const selected = cart[bread.id] || 0;
               return (
                 <div
@@ -432,14 +429,14 @@ export default function CustomerPage() {
                       {bread.name}
                       {isSoldOut && (
                         <span className="text-xs bg-red-600 text-white px-2 py-0.5 rounded">
-                          품절
+                          온라인 품절
                         </span>
                       )}
                     </div>
                     <div className="text-xs text-gray-500">
                       {bread.price.toLocaleString()}원 ·{' '}
-                      <span className="font-semibold text-amber-700">
-                        남은 수량: {bread.remain_qty}개
+                      <span className="font-semibold text-blue-700">
+                        온라인 잔여: {onlineAvail}개
                       </span>
                     </div>
                   </div>
@@ -447,14 +444,14 @@ export default function CustomerPage() {
                   {!isSoldOut && (
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => changeQty(bread.id, -1, bread.remain_qty)}
+                        onClick={() => changeQty(bread.id, -1, onlineAvail)}
                         className="w-7 h-7 rounded-full bg-gray-200 font-bold"
                       >
                         -
                       </button>
                       <span className="w-5 text-center font-bold">{selected}</span>
                       <button
-                        onClick={() => changeQty(bread.id, 1, bread.remain_qty)}
+                        onClick={() => changeQty(bread.id, 1, onlineAvail)}
                         className="w-7 h-7 rounded-full bg-amber-500 text-white font-bold"
                       >
                         +
@@ -468,7 +465,6 @@ export default function CustomerPage() {
         )}
       </section>
 
-      {/* 결제 영역 */}
       {session?.is_open && (
         <section className="bg-white p-4 rounded-2xl shadow">
           <div className="flex justify-between text-sm mb-2">

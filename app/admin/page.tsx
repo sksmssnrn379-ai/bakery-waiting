@@ -4,11 +4,11 @@ import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 
 const BREAD_PRESETS = [
-    { name: '소금빵', price: 3000, defaultQty: 30 },
-    { name: '튀김소보로', price: 2500, defaultQty: 40 },
-    { name: '판타롱부추빵', price: 2800, defaultQty: 30 },
-    { name: '명란바게트', price: 4500, defaultQty: 20 },
-    { name: '크림치즈식빵', price: 5500, defaultQty: 15 },
+    { name: '소금빵', price: 3000, onlineQty: 20, onsiteQty: 10 },
+    { name: '튀김소보로', price: 2500, onlineQty: 25, onsiteQty: 15 },
+    { name: '판타롱부추빵', price: 2800, onlineQty: 20, onsiteQty: 10 },
+    { name: '명란바게트', price: 4500, onlineQty: 15, onsiteQty: 5 },
+    { name: '크림치즈식빵', price: 5500, onlineQty: 10, onsiteQty: 5 },
 ];
 
 export default function AdminPage() {
@@ -26,9 +26,11 @@ export default function AdminPage() {
     const [editMaxQty, setEditMaxQty] = useState<string>('4');
     const [isEditingQty, setIsEditingQty] = useState(false);
 
+    // 온라인 / 현장 분리 입력 상태
     const [breadName, setBreadName] = useState('');
     const [breadPrice, setBreadPrice] = useState('');
-    const [breadQty, setBreadQty] = useState('30');
+    const [onlineQty, setOnlineQty] = useState('20');
+    const [onsiteQty, setOnsiteQty] = useState('10');
     const [isAddingBread, setIsAddingBread] = useState(false);
 
     const fetchAdminData = async () => {
@@ -165,11 +167,9 @@ export default function AdminPage() {
         }
     };
 
-    // 영업 시작 / 마감 처리
     const handleToggleOpen = async () => {
         if (!session) return;
 
-        // 1. 현재 영업중 -> 영업 마감 처리
         if (session.is_open) {
             if (!confirm('영업을 종료(마감)하고 리포트를 저장하시겠습니까?')) return;
 
@@ -186,8 +186,6 @@ export default function AdminPage() {
             return;
         }
 
-        // 2. 현재 마감 상태 -> 새 회차로 영업 시작
-        // 이미 이전 영업에서 대기번호가 발급된 적이 있다면, 대기열을 초기화하기 위해 새 세션을 자동 생성하여 오픈
         if (session.last_queue_num > 0) {
             const nextTitle = prompt(
                 '이전 영업의 대기 기록과 분리하기 위해 새 회차로 시작합니다.\n새 회차 이름을 입력해 주세요:',
@@ -210,22 +208,27 @@ export default function AdminPage() {
                 return alert('새 회차 시작 실패: ' + createErr?.message);
             }
 
-            // 기존 회차의 빵 메뉴 구성을 새 회차로 자동 복사 (잔여 수량은 총 준비 수량으로 리셋)
             if (breads.length > 0) {
-                const copiedBreads = breads.map((b) => ({
-                    session_id: createdSess.id,
-                    name: b.name,
-                    price: b.price,
-                    total_qty: b.total_qty ?? b.remain_qty ?? 30,
-                    remain_qty: b.total_qty ?? b.remain_qty ?? 30,
-                }));
+                const copiedBreads = breads.map((b) => {
+                    const initOnline = b.online_remain_qty > 0 ? b.online_remain_qty : Math.ceil((b.total_qty ?? 30) * 0.7);
+                    const initOnsite = b.onsite_remain_qty > 0 ? b.onsite_remain_qty : Math.floor((b.total_qty ?? 30) * 0.3);
+                    const sumQty = initOnline + initOnsite;
+                    return {
+                        session_id: createdSess.id,
+                        name: b.name,
+                        price: b.price,
+                        total_qty: sumQty,
+                        remain_qty: sumQty,
+                        online_remain_qty: initOnline,
+                        onsite_remain_qty: initOnsite,
+                    };
+                });
                 await supabase.from('breads').insert(copiedBreads);
             }
 
             alert(`새 회차 [${nextTitle.trim()}] 영업이 시작되었습니다! (대기번호 1번부터 새로 시작)`);
             await fetchAdminData();
         } else {
-            // 한 번도 대기번호가 발급되지 않은 준비 상태 회차라면 그대로 오픈
             if (!confirm('영업을 시작(오픈)하시겠습니까?')) return;
 
             const { error } = await supabase
@@ -238,13 +241,15 @@ export default function AdminPage() {
         }
     };
 
-    const addBreadItem = async (name: string, price: number, qty: number) => {
+    // 온라인 + 현장 분리 수량 등록
+    const addBreadItem = async (name: string, price: number, onQty: number, offQty: number) => {
         if (isAddingBread) return;
         if (!session) return alert('먼저 회차를 생성해 주세요.');
 
         const cleanName = name.trim();
-        if (!cleanName || price < 0 || qty <= 0) {
-            return alert('빵 이름, 가격, 수량을 올바르게 입력해 주세요.');
+        const total = onQty + offQty;
+        if (!cleanName || price < 0 || total <= 0 || onQty < 0 || offQty < 0) {
+            return alert('빵 이름, 가격, 온라인/현장 수량을 올바르게 입력해 주세요.');
         }
 
         const alreadyExists = breads.some((b) => b.name.trim() === cleanName);
@@ -257,8 +262,10 @@ export default function AdminPage() {
             session_id: session.id,
             name: cleanName,
             price,
-            total_qty: qty,
-            remain_qty: qty,
+            total_qty: total,
+            remain_qty: total,
+            online_remain_qty: onQty,
+            onsite_remain_qty: offQty,
         });
         setIsAddingBread(false);
 
@@ -267,16 +274,17 @@ export default function AdminPage() {
         } else {
             setBreadName('');
             setBreadPrice('');
-            setBreadQty('30');
+            setOnlineQty('20');
+            setOnsiteQty('10');
             await fetchAdminData();
         }
     };
 
     const handleAddBread = () => {
-        if (!breadName.trim() || !breadPrice || !breadQty) {
-            return alert('빵 이름, 가격, 수량을 모두 입력해 주세요.');
+        if (!breadName.trim() || !breadPrice) {
+            return alert('빵 이름과 가격을 입력해 주세요.');
         }
-        addBreadItem(breadName, Number(breadPrice), Number(breadQty));
+        addBreadItem(breadName, Number(breadPrice), Number(onlineQty || 0), Number(onsiteQty || 0));
     };
 
     const handleDeleteBread = async (breadId: number, name: string) => {
@@ -289,18 +297,54 @@ export default function AdminPage() {
         }
     };
 
-    const handleAdjustRemain = async (bread: any, delta: number) => {
-        const currentRemain = bread.remain_qty ?? 0;
-        const currentTotal = bread.total_qty ?? currentRemain;
-        const nextRemain = Math.max(0, currentRemain + delta);
-        const actualDiff = nextRemain - currentRemain;
-        const nextTotal = Math.max(0, currentTotal + actualDiff);
+    // 경로별(ONLINE / ONSITE) 개별 재고 보충 및 차감
+    const handleAdjustChannelStock = async (
+        bread: any,
+        channel: 'ONLINE' | 'ONSITE',
+        delta: number
+    ) => {
+        const curOnline = bread.online_remain_qty ?? 0;
+        const curOnsite = bread.onsite_remain_qty ?? 0;
+        const curTotal = bread.total_qty ?? curOnline + curOnsite;
+
+        let nextOnline = curOnline;
+        let nextOnsite = curOnsite;
+
+        if (channel === 'ONLINE') {
+            nextOnline = Math.max(0, curOnline + delta);
+        } else {
+            nextOnsite = Math.max(0, curOnsite + delta);
+        }
+
+        const actualDiff = nextOnline + nextOnsite - (curOnline + curOnsite);
+        const nextRemain = nextOnline + nextOnsite;
+        const nextTotal = Math.max(0, curTotal + actualDiff);
 
         const { error } = await supabase
             .from('breads')
             .update({
+                online_remain_qty: nextOnline,
+                onsite_remain_qty: nextOnsite,
                 remain_qty: nextRemain,
                 total_qty: nextTotal,
+            })
+            .eq('id', bread.id);
+
+        if (!error) fetchAdminData();
+    };
+
+    // 현장 재고를 온라인 재고로 즉시 전환 (총 준비 수량 변동 없음)
+    const handleTransferOnsiteToOnline = async (bread: any, transferQty: number) => {
+        const curOnline = bread.online_remain_qty ?? 0;
+        const curOnsite = bread.onsite_remain_qty ?? 0;
+        const move = Math.min(curOnsite, transferQty);
+        if (move <= 0) return alert('이동할 현장 잔여 수량이 없습니다.');
+
+        const { error } = await supabase
+            .from('breads')
+            .update({
+                onsite_remain_qty: curOnsite - move,
+                online_remain_qty: curOnline + move,
             })
             .eq('id', bread.id);
 
@@ -321,7 +365,7 @@ export default function AdminPage() {
                 <div>
                     <h1 className="text-xl font-bold">매장 운영자 관리 페이지 (/admin)</h1>
                     <p className="text-xs text-gray-400 mt-0.5">
-                        회차 오픈 전/중 빵 메뉴 수량과 1인 구매 제한을 설정하세요.
+                        온라인 예약 물량과 현장 전용 물량을 분리하여 관리하세요.
                     </p>
                 </div>
                 {session && (
@@ -420,14 +464,14 @@ export default function AdminPage() {
                 )}
             </section>
 
-            {/* 2. 오늘의 빵 메뉴 및 재고 등록 */}
+            {/* 2. 오늘의 빵 메뉴 및 온라인/현장 분리 재고 설정 */}
             {session && (
                 <section className="bg-white p-5 rounded-2xl shadow mb-6">
-                    <h2 className="font-bold text-base mb-3">2. 빵 메뉴 및 수량 설정</h2>
+                    <h2 className="font-bold text-base mb-3">2. 빵 메뉴 및 온라인 / 현장 분리 수량 설정</h2>
 
                     <div className="mb-3">
                         <div className="text-xs font-bold text-gray-500 mb-1.5">
-                            빠른 메뉴 추가 (클릭 즉시 기본 수량으로 등록)
+                            빠른 메뉴 추가 (클릭 즉시 온라인 / 현장 배분 수량으로 등록)
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                             {BREAD_PRESETS.map((preset) => {
@@ -438,7 +482,12 @@ export default function AdminPage() {
                                         type="button"
                                         disabled={isAdded || isAddingBread}
                                         onClick={() =>
-                                            addBreadItem(preset.name, preset.price, preset.defaultQty)
+                                            addBreadItem(
+                                                preset.name,
+                                                preset.price,
+                                                preset.onlineQty,
+                                                preset.onsiteQty
+                                            )
                                         }
                                         className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${isAdded
                                                 ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
@@ -447,7 +496,7 @@ export default function AdminPage() {
                                     >
                                         {isAdded
                                             ? `✓ ${preset.name} 등록됨`
-                                            : `+ ${preset.name} (${preset.price.toLocaleString()}원 / ${preset.defaultQty}개)`}
+                                            : `+ ${preset.name} (온라인 ${preset.onlineQty} / 현장 ${preset.onsiteQty})`}
                                     </button>
                                 );
                             })}
@@ -455,28 +504,41 @@ export default function AdminPage() {
                     </div>
 
                     <div className="bg-gray-50 p-3 rounded-xl border mb-4 space-y-2">
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap gap-2 items-center">
                             <input
                                 type="text"
                                 placeholder="빵 이름 직접 입력"
                                 value={breadName}
                                 onChange={(e) => setBreadName(e.target.value)}
-                                className="border rounded-lg px-3 py-2 text-sm flex-1 min-w-[140px] bg-white"
+                                className="border rounded-lg px-3 py-2 text-sm flex-1 min-w-[130px] bg-white"
                             />
                             <input
                                 type="number"
                                 placeholder="가격 (원)"
                                 value={breadPrice}
                                 onChange={(e) => setBreadPrice(e.target.value)}
-                                className="border rounded-lg px-3 py-2 text-sm w-28 bg-white"
-                            />
-                            <input
-                                type="number"
-                                placeholder="준비 수량"
-                                value={breadQty}
-                                onChange={(e) => setBreadQty(e.target.value)}
                                 className="border rounded-lg px-3 py-2 text-sm w-24 bg-white"
                             />
+                            <div className="flex items-center gap-1 bg-blue-50 border border-blue-200 rounded-lg px-2 py-1">
+                                <span className="text-[11px] font-bold text-blue-800">온라인:</span>
+                                <input
+                                    type="number"
+                                    min={0}
+                                    value={onlineQty}
+                                    onChange={(e) => setOnlineQty(e.target.value)}
+                                    className="border rounded px-1.5 py-0.5 w-14 text-sm text-center font-bold bg-white"
+                                />
+                            </div>
+                            <div className="flex items-center gap-1 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1">
+                                <span className="text-[11px] font-bold text-emerald-800">현장:</span>
+                                <input
+                                    type="number"
+                                    min={0}
+                                    value={onsiteQty}
+                                    onChange={(e) => setOnsiteQty(e.target.value)}
+                                    className="border rounded px-1.5 py-0.5 w-14 text-sm text-center font-bold bg-white"
+                                />
+                            </div>
                             <button
                                 type="button"
                                 disabled={isAddingBread}
@@ -487,84 +549,130 @@ export default function AdminPage() {
                             </button>
                         </div>
 
-                        <div className="flex items-center gap-1.5 text-xs">
-                            <span className="text-gray-500">준비 수량 빠른 선택:</span>
-                            {[10, 20, 30, 50].map((num) => (
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span className="text-gray-500">배분 프리셋:</span>
+                            {[
+                                { label: '온라인 20 / 현장 10', on: 20, off: 10 },
+                                { label: '온라인 30 / 현장 15', on: 30, off: 15 },
+                                { label: '온라인 40 / 현장 20', on: 40, off: 20 },
+                            ].map((p) => (
                                 <button
-                                    key={num}
+                                    key={p.label}
                                     type="button"
-                                    onClick={() => setBreadQty(String(num))}
-                                    className={`px-2 py-0.5 rounded border font-semibold ${breadQty === String(num)
-                                            ? 'bg-gray-800 text-white border-gray-800'
-                                            : 'bg-white text-gray-700 hover:bg-gray-100'
-                                        }`}
+                                    onClick={() => {
+                                        setOnlineQty(String(p.on));
+                                        setOnsiteQty(String(p.off));
+                                    }}
+                                    className="px-2 py-0.5 rounded border bg-white text-gray-700 hover:bg-gray-100 font-semibold"
                                 >
-                                    {num}개
+                                    {p.label}
                                 </button>
                             ))}
                         </div>
                     </div>
 
-                    <div className="space-y-2">
+                    {/* 등록된 빵 목록 (온라인 / 현장 개별 수량 조절 및 물량 전환) */}
+                    <div className="space-y-3">
                         {breads.map((b) => (
                             <div
                                 key={b.id}
-                                className="flex flex-wrap justify-between items-center gap-2 p-3 border rounded-xl bg-gray-50"
+                                className="p-3.5 border rounded-xl bg-gray-50 space-y-2.5"
                             >
-                                <div>
-                                    <span className="font-bold">{b.name}</span>{' '}
-                                    <span className="text-xs text-gray-500">
-                                        ({b.price.toLocaleString()}원)
-                                    </span>
-                                    <div className="text-[11px] text-gray-400">
-                                        총 준비: {b.total_qty}개
+                                <div className="flex flex-wrap justify-between items-center gap-2">
+                                    <div>
+                                        <span className="font-bold text-base">{b.name}</span>{' '}
+                                        <span className="text-xs text-gray-500">
+                                            ({b.price.toLocaleString()}원)
+                                        </span>
+                                        <span className="text-xs text-gray-400 ml-2">
+                                            총 준비 {b.total_qty}개 · 전체 잔여 {b.remain_qty}개
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => handleTransferOnsiteToOnline(b, 5)}
+                                            className="text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-2.5 py-1 rounded-lg font-bold"
+                                        >
+                                            현장→온라인 5개 이동
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleDeleteBread(b.id, b.name)}
+                                            className="text-xs text-red-600 hover:underline"
+                                        >
+                                            삭제
+                                        </button>
                                     </div>
                                 </div>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="text-sm font-bold text-amber-700 mr-1">
-                                        남은 수량: {b.remain_qty}개
-                                    </span>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleAdjustRemain(b, -1)}
-                                        className="w-7 h-7 bg-gray-200 hover:bg-gray-300 rounded font-bold text-xs"
-                                    >
-                                        -1
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleAdjustRemain(b, 1)}
-                                        className="w-7 h-7 bg-gray-200 hover:bg-gray-300 rounded font-bold text-xs"
-                                    >
-                                        +1
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleAdjustRemain(b, 10)}
-                                        className="px-2 h-7 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded font-bold text-xs"
-                                    >
-                                        +10
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleAdjustRemain(b, 20)}
-                                        className="px-2 h-7 bg-amber-500 hover:bg-amber-600 text-white rounded font-bold text-xs"
-                                    >
-                                        +20
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleDeleteBread(b.id, b.name)}
-                                        className="text-xs text-red-600 hover:underline ml-1.5"
-                                    >
-                                        삭제
-                                    </button>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    {/* 온라인 재고 컨트롤 */}
+                                    <div className="flex items-center justify-between bg-blue-50/70 border border-blue-200 rounded-lg px-3 py-2">
+                                        <span className="text-xs font-extrabold text-blue-900">
+                                            모바일 온라인: {b.online_remain_qty ?? 0}개
+                                        </span>
+                                        <div className="flex items-center gap-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleAdjustChannelStock(b, 'ONLINE', -1)}
+                                                className="w-6 h-6 bg-white border rounded font-bold text-xs"
+                                            >
+                                                -1
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleAdjustChannelStock(b, 'ONLINE', 1)}
+                                                className="w-6 h-6 bg-white border rounded font-bold text-xs"
+                                            >
+                                                +1
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleAdjustChannelStock(b, 'ONLINE', 10)}
+                                                className="px-2 h-6 bg-blue-600 text-white rounded font-bold text-xs"
+                                            >
+                                                +10
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {/* 현장 재고 컨트롤 */}
+                                    <div className="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2">
+                                        <span className="text-xs font-extrabold text-emerald-900">
+                                            매장 현장 전용: {b.onsite_remain_qty ?? 0}개
+                                        </span>
+                                        <div className="flex items-center gap-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleAdjustChannelStock(b, 'ONSITE', -1)}
+                                                className="w-6 h-6 bg-white border rounded font-bold text-xs"
+                                            >
+                                                -1
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleAdjustChannelStock(b, 'ONSITE', 1)}
+                                                className="w-6 h-6 bg-white border rounded font-bold text-xs"
+                                            >
+                                                +1
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleAdjustChannelStock(b, 'ONSITE', 10)}
+                                                className="px-2 h-6 bg-emerald-600 text-white rounded font-bold text-xs"
+                                            >
+                                                +10
+                                            </button>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         ))}
+
                         {breads.length === 0 && (
                             <p className="text-xs text-gray-400 text-center py-4">
-                                위의 빠른 메뉴 버튼을 누르거나 직접 입력해 오늘의 빵을 등록해 주세요.
+                                위의 빠른 메뉴 버튼을 누르거나 온라인/현장 수량을 입력해 빵을 등록해 주세요.
                             </p>
                         )}
                     </div>
@@ -592,12 +700,17 @@ export default function AdminPage() {
                                                 코드: {q.pickup_code}
                                             </span>
                                         )}
-                                        <span className="text-xs px-2 py-0.5 rounded bg-gray-200 text-gray-700">
-                                            {q.source === 'ONSITE' ? '현장' : '모바일'}
+                                        <span
+                                            className={`text-xs px-2 py-0.5 rounded font-bold ${q.source === 'ONSITE'
+                                                    ? 'bg-emerald-100 text-emerald-800'
+                                                    : 'bg-blue-100 text-blue-800'
+                                                }`}
+                                        >
+                                            {q.source === 'ONSITE' ? '현장재고' : '온라인재고'}
                                         </span>
                                         <span
                                             className={`text-xs px-2 py-0.5 rounded font-bold ${q.status === 'WAITING'
-                                                    ? 'bg-blue-100 text-blue-700'
+                                                    ? 'bg-indigo-100 text-indigo-700'
                                                     : q.status === 'CALLED'
                                                         ? 'bg-red-100 text-red-700'
                                                         : 'bg-gray-200 text-gray-600'
