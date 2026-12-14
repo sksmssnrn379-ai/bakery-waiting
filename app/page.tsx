@@ -1,9 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 
-// 피크타임 1인 1회 최대 예약 가능 수량 (필요시 숫자 변경)
 const MAX_TOTAL_QTY = 4;
 
 export default function CustomerPage() {
@@ -11,10 +10,68 @@ export default function CustomerPage() {
   const [breads, setBreads] = useState<any[]>([]);
   const [cart, setCart] = useState<{ [id: number]: number }>({});
   const [myQueueNum, setMyQueueNum] = useState<number | null>(null);
+  const [myPickupCode, setMyPickupCode] = useState<string | null>(null);
   const [lookupNum, setLookupNum] = useState('');
   const [myQueueInfo, setMyQueueInfo] = useState<any>(null);
   const [aheadCount, setAheadCount] = useState<number>(0);
   const [loading, setLoading] = useState(false);
+
+  // 호출 팝업 알림 상태 및 이전 상태 추적용 ref
+  const [showCallModal, setShowCallModal] = useState(false);
+  const prevStatusRef = useRef<string | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  // 사용자 터치 시 브라우저 오디오 권한 활성화
+  const unlockAudio = () => {
+    try {
+      const AudioContextClass =
+        window.AudioContext || (window as any).webkitAudioContext;
+      if (!audioCtxRef.current && AudioContextClass) {
+        audioCtxRef.current = new AudioContextClass();
+      }
+      if (audioCtxRef.current?.state === 'suspended') {
+        audioCtxRef.current.resume();
+      }
+    } catch {
+      // 오디오 미지원 환경 무시
+    }
+  };
+
+  // 호출 시 알림음(딩-동) 및 진동 재생
+  const triggerCallAlert = () => {
+    // 1. 모바일 진동 (진동-정지-진동)
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      navigator.vibrate([300, 150, 400]);
+    }
+
+    // 2. Web Audio API로 별도 mp3 없이 2단 알림음 생성
+    try {
+      unlockAudio();
+      const ctx = audioCtxRef.current;
+      if (!ctx) return;
+
+      const playTone = (freq: number, startOffset: number, duration: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+        gain.gain.setValueAtTime(0.3, ctx.currentTime + startOffset);
+        gain.gain.exponentialRampToValueAtTime(
+          0.001,
+          ctx.currentTime + startOffset + duration
+        );
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + startOffset);
+        osc.stop(ctx.currentTime + startOffset + duration);
+      };
+
+      playTone(659.25, 0, 0.25);     // 미(E5)
+      playTone(880.0, 0.22, 0.45);  // 라(A5)
+    } catch {
+      // 브라우저 자동재생 정책 차단 시 팝업과 진동으로 대체
+    }
+  };
 
   const fetchData = async () => {
     const { data: sess } = await supabase
@@ -27,7 +84,6 @@ export default function CustomerPage() {
     setSession(sess);
 
     if (sess) {
-      // 영업 중일 때만 빵 목록 조회 (영업 종료 시 불필요한 쿼리 생략)
       if (sess.is_open) {
         const { data: breadList } = await supabase
           .from('breads')
@@ -37,8 +93,7 @@ export default function CustomerPage() {
         setBreads(breadList || []);
       }
 
-      // 대기번호를 조회하려는 손님만 대기열 테이블 쿼리 실행 (DB 부하 감소)
-      const targetNum = myQueueNum || (lookupNum ? Number(lookupNum) : null);
+      const targetNum = lookupNum ? Number(lookupNum) : myQueueNum;
       if (targetNum) {
         const { data: qData } = await supabase
           .from('queues')
@@ -48,6 +103,18 @@ export default function CustomerPage() {
           .single();
 
         setMyQueueInfo(qData || null);
+
+        // WAITING -> CALLED 전환 감지 시 웹 화면 알림 발동
+        if (qData) {
+          if (
+            qData.status === 'CALLED' &&
+            prevStatusRef.current !== 'CALLED'
+          ) {
+            setShowCallModal(true);
+            triggerCallAlert();
+          }
+          prevStatusRef.current = qData.status;
+        }
 
         if (qData && qData.status === 'WAITING') {
           const { count } = await supabase
@@ -65,14 +132,17 @@ export default function CustomerPage() {
   };
 
   useEffect(() => {
-    const saved = localStorage.getItem('myQueueNum');
-    if (saved) {
-      setMyQueueNum(Number(saved));
-      setLookupNum(saved);
+    const savedNum = localStorage.getItem('myQueueNum');
+    const savedCode = localStorage.getItem('myPickupCode');
+    if (savedNum) {
+      setMyQueueNum(Number(savedNum));
+      setLookupNum(savedNum);
+    }
+    if (savedCode) {
+      setMyPickupCode(savedCode);
     }
   }, []);
 
-  // 피크타임 DB 부하 완화를 위해 5초 주기로 갱신
   useEffect(() => {
     fetchData();
     const timer = setInterval(fetchData, 5000);
@@ -82,6 +152,7 @@ export default function CustomerPage() {
   const totalSelectedQty = Object.values(cart).reduce((sum, q) => sum + q, 0);
 
   const changeQty = (breadId: number, delta: number, maxQty: number) => {
+    unlockAudio();
     if (delta > 0 && totalSelectedQty >= MAX_TOTAL_QTY) {
       return alert(`피크타임 원활한 운영을 위해 1회 최대 ${MAX_TOTAL_QTY}개까지만 예약할 수 있습니다.`);
     }
@@ -99,10 +170,10 @@ export default function CustomerPage() {
   };
 
   const handleReserve = async () => {
+    unlockAudio();
     if (loading) return;
     if (!session || !session.is_open) return alert('현재 영업 중이 아닙니다.');
 
-    // 30초 중복 예약 방지 쿨타임 체크
     const lastReserveTime = Number(localStorage.getItem('lastReserveTime') || 0);
     const remainSec = Math.ceil((30000 - (Date.now() - lastReserveTime)) / 1000);
     if (remainSec > 0) {
@@ -125,14 +196,22 @@ export default function CustomerPage() {
 
     if (error) {
       alert('예약 실패: ' + error.message);
-      fetchData(); // 품절 반영을 위해 즉시 재고 새로고침
+      fetchData();
     } else {
+      const issuedNum = data.queue_number;
+      const issuedCode = data.pickup_code;
+
       localStorage.setItem('lastReserveTime', String(Date.now()));
-      alert(`예약 완료! 대기번호는 [${data}번] 입니다.`);
+      localStorage.setItem('myQueueNum', String(issuedNum));
+      localStorage.setItem('myPickupCode', issuedCode);
+
+      prevStatusRef.current = 'WAITING';
       setCart({});
-      setMyQueueNum(data);
-      setLookupNum(String(data));
-      localStorage.setItem('myQueueNum', String(data));
+      setMyQueueNum(issuedNum);
+      setMyPickupCode(issuedCode);
+      setLookupNum(String(issuedNum));
+
+      alert(`예약 완료!\n대기번호: [${issuedNum}번]\n수령 확인 코드: [${issuedCode}]\n(카운터 수령 시 코드가 필요합니다)`);
       fetchData();
     }
   };
@@ -142,8 +221,47 @@ export default function CustomerPage() {
     0
   );
 
+  const isOwnerOfQueriedQueue =
+    myQueueInfo && myQueueNum === myQueueInfo.queue_number && Boolean(myPickupCode);
+
   return (
-    <div className="min-h-screen bg-amber-50 p-4 max-w-md mx-auto font-sans text-gray-800">
+    <div
+      onClick={unlockAudio}
+      className="min-h-screen bg-amber-50 p-4 max-w-md mx-auto font-sans text-gray-800 relative"
+    >
+      {/* 호출 시 전체화면 팝업 알림 모달 */}
+      {showCallModal && myQueueInfo && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border-4 border-red-500 animate-bounce">
+            <div className="inline-block bg-red-100 text-red-600 text-xs font-extrabold px-3 py-1 rounded-full mb-2">
+              수령 호출 알림
+            </div>
+            <h2 className="text-2xl font-extrabold text-gray-900">
+              {myQueueInfo.queue_number}번 손님,
+              <br />
+              카운터로 와주세요!
+            </h2>
+            {isOwnerOfQueriedQueue && (
+              <div className="bg-amber-50 border-2 border-dashed border-amber-500 rounded-xl py-2 px-4 my-4">
+                <span className="text-xs text-gray-500 block">수령 확인 코드</span>
+                <span className="text-2xl font-mono font-extrabold tracking-widest text-amber-800">
+                  {myPickupCode}
+                </span>
+              </div>
+            )}
+            <p className="text-xs text-gray-500 mb-4">
+              화면의 대기번호와 수령 코드를 직원에게 보여주세요.
+            </p>
+            <button
+              onClick={() => setShowCallModal(false)}
+              className="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 rounded-xl text-base shadow"
+            >
+              확인했습니다
+            </button>
+          </div>
+        </div>
+      )}
+
       <header className="bg-amber-600 text-white p-4 rounded-2xl shadow mb-4">
         <h1 className="text-xl font-bold">갓구운 베이커리 예약</h1>
         <p className="text-xs text-amber-100 mt-0.5">
@@ -164,7 +282,8 @@ export default function CustomerPage() {
           />
           <button
             onClick={() => {
-              setMyQueueNum(Number(lookupNum));
+              unlockAudio();
+              prevStatusRef.current = null;
               fetchData();
             }}
             className="bg-gray-800 text-white px-4 py-2 rounded-lg text-sm whitespace-nowrap"
@@ -179,6 +298,20 @@ export default function CustomerPage() {
             <div className="text-3xl font-extrabold text-amber-700 my-1">
               {myQueueInfo.queue_number}번
             </div>
+
+            {isOwnerOfQueriedQueue ? (
+              <div className="bg-white border-2 border-dashed border-amber-500 rounded-lg py-1.5 px-3 my-2 inline-block">
+                <span className="text-xs text-gray-500 block">카운터 제시용 수령 코드</span>
+                <span className="text-xl font-mono font-extrabold tracking-widest text-gray-900">
+                  {myPickupCode}
+                </span>
+              </div>
+            ) : (
+              <div className="text-[11px] text-gray-400 my-1">
+                * 수령 확인 코드는 예약한 본인 기기에서만 표시됩니다
+              </div>
+            )}
+
             <div className="my-2">
               {myQueueInfo.status === 'WAITING' && (
                 <span className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-bold">
@@ -186,9 +319,22 @@ export default function CustomerPage() {
                 </span>
               )}
               {myQueueInfo.status === 'CALLED' && (
-                <span className="bg-red-500 text-white px-3 py-1 rounded-full text-sm font-bold animate-pulse">
-                  호출됨! 카운터로 와주세요
-                </span>
+                <div className="space-y-1">
+                  <span className="bg-red-500 text-white px-3 py-1 rounded-full text-sm font-bold animate-pulse inline-block">
+                    호출됨! 카운터로 와주세요
+                  </span>
+                  <div>
+                    <button
+                      onClick={() => {
+                        triggerCallAlert();
+                        setShowCallModal(true);
+                      }}
+                      className="text-xs text-red-600 underline font-semibold mt-1"
+                    >
+                      호출 알림창 다시 보기
+                    </button>
+                  </div>
+                </div>
               )}
               {myQueueInfo.status === 'COMPLETED' && (
                 <span className="bg-gray-200 text-gray-700 px-3 py-1 rounded-full text-sm font-bold">
