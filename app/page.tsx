@@ -10,18 +10,22 @@ export default function CustomerPage() {
   const [breads, setBreads] = useState<any[]>([]);
   const [cart, setCart] = useState<{ [id: number]: number }>({});
   const [myQueueNum, setMyQueueNum] = useState<number | null>(null);
-  const [myPickupCode, setMyPickupCode] = useState<string | null>(null);
   const [lookupNum, setLookupNum] = useState('');
   const [myQueueInfo, setMyQueueInfo] = useState<any>(null);
   const [aheadCount, setAheadCount] = useState<number>(0);
   const [loading, setLoading] = useState(false);
+
+  // 예약 직후 단 1회만 노출되는 일회성 수령 코드 (localStorage에 저장하지 않음)
+  const [oneTimeReceipt, setOneTimeReceipt] = useState<{
+    queueNumber: number;
+    pickupCode: string;
+  } | null>(null);
 
   // 호출 팝업 알림 상태 및 이전 상태 추적용 ref
   const [showCallModal, setShowCallModal] = useState(false);
   const prevStatusRef = useRef<string | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
-  // 사용자 터치 시 브라우저 오디오 권한 활성화
   const unlockAudio = () => {
     try {
       const AudioContextClass =
@@ -37,14 +41,11 @@ export default function CustomerPage() {
     }
   };
 
-  // 호출 시 알림음(딩-동) 및 진동 재생
   const triggerCallAlert = () => {
-    // 1. 모바일 진동 (진동-정지-진동)
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
       navigator.vibrate([300, 150, 400]);
     }
 
-    // 2. Web Audio API로 별도 mp3 없이 2단 알림음 생성
     try {
       unlockAudio();
       const ctx = audioCtxRef.current;
@@ -66,8 +67,8 @@ export default function CustomerPage() {
         osc.stop(ctx.currentTime + startOffset + duration);
       };
 
-      playTone(659.25, 0, 0.25);     // 미(E5)
-      playTone(880.0, 0.22, 0.45);  // 라(A5)
+      playTone(659.25, 0, 0.25);
+      playTone(880.0, 0.22, 0.45);
     } catch {
       // 브라우저 자동재생 정책 차단 시 팝업과 진동으로 대체
     }
@@ -95,6 +96,7 @@ export default function CustomerPage() {
 
       const targetNum = lookupNum ? Number(lookupNum) : myQueueNum;
       if (targetNum) {
+        // pickup_code는 조회 쿼리에서 완전히 제외
         const { data: qData } = await supabase
           .from('queues')
           .select('queue_number, status, reservations(quantity, breads(name))')
@@ -104,7 +106,6 @@ export default function CustomerPage() {
 
         setMyQueueInfo(qData || null);
 
-        // WAITING -> CALLED 전환 감지 시 웹 화면 알림 발동
         if (qData) {
           if (
             qData.status === 'CALLED' &&
@@ -132,14 +133,11 @@ export default function CustomerPage() {
   };
 
   useEffect(() => {
+    // 대기번호만 복원하고 수령 코드는 저장·복원하지 않음
     const savedNum = localStorage.getItem('myQueueNum');
-    const savedCode = localStorage.getItem('myPickupCode');
     if (savedNum) {
       setMyQueueNum(Number(savedNum));
       setLookupNum(savedNum);
-    }
-    if (savedCode) {
-      setMyPickupCode(savedCode);
     }
   }, []);
 
@@ -203,15 +201,21 @@ export default function CustomerPage() {
 
       localStorage.setItem('lastReserveTime', String(Date.now()));
       localStorage.setItem('myQueueNum', String(issuedNum));
-      localStorage.setItem('myPickupCode', issuedCode);
 
       prevStatusRef.current = 'WAITING';
       setCart({});
       setMyQueueNum(issuedNum);
-      setMyPickupCode(issuedCode);
       setLookupNum(String(issuedNum));
 
-      alert(`예약 완료!\n대기번호: [${issuedNum}번]\n수령 확인 코드: [${issuedCode}]\n(카운터 수령 시 코드가 필요합니다)`);
+      // 예약 직후 화면에서만 1회 표시되도록 설정
+      setOneTimeReceipt({
+        queueNumber: issuedNum,
+        pickupCode: issuedCode,
+      });
+
+      alert(
+        `예약 완료!\n대기번호: [${issuedNum}번]\n수령 확인 코드: [${issuedCode}]\n\n※ 이 코드는 지금 한 번만 표시되니 꼭 기억하거나 캡처해 주세요!`
+      );
       fetchData();
     }
   };
@@ -221,36 +225,61 @@ export default function CustomerPage() {
     0
   );
 
-  const isOwnerOfQueriedQueue =
-    myQueueInfo && myQueueNum === myQueueInfo.queue_number && Boolean(myPickupCode);
-
   return (
     <div
       onClick={unlockAudio}
       className="min-h-screen bg-amber-50 p-4 max-w-md mx-auto font-sans text-gray-800 relative"
     >
-      {/* 호출 시 전체화면 팝업 알림 모달 */}
+      {/* 예약 완료 직후 단 1회만 표시되는 수령 코드 안내 모달 */}
+      {oneTimeReceipt && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border-4 border-amber-500">
+            <div className="inline-block bg-amber-100 text-amber-800 text-xs font-extrabold px-3 py-1 rounded-full mb-2">
+              예약 완료 · 일회성 수령 코드
+            </div>
+            <div className="text-sm text-gray-500 mt-1">대기번호</div>
+            <div className="text-4xl font-extrabold text-amber-700 mb-3">
+              {oneTimeReceipt.queueNumber}번
+            </div>
+
+            <div className="bg-amber-50 border-2 border-dashed border-amber-500 rounded-xl py-3 px-4 my-3">
+              <span className="text-xs text-gray-600 block mb-1">
+                카운터 제시용 수령 확인 코드
+              </span>
+              <span className="text-3xl font-mono font-extrabold tracking-widest text-gray-900">
+                {oneTimeReceipt.pickupCode}
+              </span>
+            </div>
+
+            <p className="text-xs text-red-600 font-bold mb-4 leading-relaxed">
+              보안을 위해 창을 닫거나 다시 조회하면 코드가 다시 표시되지 않습니다.
+              <br />
+              지금 화면을 캡처하거나 번호를 기억해 주세요!
+            </p>
+            <button
+              onClick={() => setOneTimeReceipt(null)}
+              className="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold py-3 rounded-xl text-base shadow"
+            >
+              코드 확인 완료 (닫기)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 호출 시 전체화면 팝업 알림 모달 (코드 미노출) */}
       {showCallModal && myQueueInfo && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border-4 border-red-500 animate-bounce">
             <div className="inline-block bg-red-100 text-red-600 text-xs font-extrabold px-3 py-1 rounded-full mb-2">
               수령 호출 알림
             </div>
-            <h2 className="text-2xl font-extrabold text-gray-900">
+            <h2 className="text-2xl font-extrabold text-gray-900 my-3">
               {myQueueInfo.queue_number}번 손님,
               <br />
               카운터로 와주세요!
             </h2>
-            {isOwnerOfQueriedQueue && (
-              <div className="bg-amber-50 border-2 border-dashed border-amber-500 rounded-xl py-2 px-4 my-4">
-                <span className="text-xs text-gray-500 block">수령 확인 코드</span>
-                <span className="text-2xl font-mono font-extrabold tracking-widest text-amber-800">
-                  {myPickupCode}
-                </span>
-              </div>
-            )}
             <p className="text-xs text-gray-500 mb-4">
-              화면의 대기번호와 수령 코드를 직원에게 보여주세요.
+              예약 시 발급받으신 4자리 수령 확인 코드를 직원에게 말씀해 주세요.
             </p>
             <button
               onClick={() => setShowCallModal(false)}
@@ -269,7 +298,7 @@ export default function CustomerPage() {
         </p>
       </header>
 
-      {/* 내 대기번호 조회 */}
+      {/* 내 대기번호 조회 (조회 시에는 수령 코드 절대 미노출) */}
       <section className="bg-white p-4 rounded-2xl shadow mb-4">
         <h2 className="font-bold text-sm text-gray-600 mb-2">내 대기 순서 확인</h2>
         <div className="flex gap-2 mb-3">
@@ -283,6 +312,7 @@ export default function CustomerPage() {
           <button
             onClick={() => {
               unlockAudio();
+              setOneTimeReceipt(null);
               prevStatusRef.current = null;
               fetchData();
             }}
@@ -299,18 +329,9 @@ export default function CustomerPage() {
               {myQueueInfo.queue_number}번
             </div>
 
-            {isOwnerOfQueriedQueue ? (
-              <div className="bg-white border-2 border-dashed border-amber-500 rounded-lg py-1.5 px-3 my-2 inline-block">
-                <span className="text-xs text-gray-500 block">카운터 제시용 수령 코드</span>
-                <span className="text-xl font-mono font-extrabold tracking-widest text-gray-900">
-                  {myPickupCode}
-                </span>
-              </div>
-            ) : (
-              <div className="text-[11px] text-gray-400 my-1">
-                * 수령 확인 코드는 예약한 본인 기기에서만 표시됩니다
-              </div>
-            )}
+            <div className="text-[11px] text-gray-400 my-1">
+              * 수령 확인 코드는 예약 직후 1회만 안내됩니다
+            </div>
 
             <div className="my-2">
               {myQueueInfo.status === 'WAITING' && (
@@ -421,7 +442,7 @@ export default function CustomerPage() {
         )}
       </section>
 
-      {/* 결제 영역 (UI만 존재, 미구현) */}
+      {/* 결제 영역 */}
       {session?.is_open && (
         <section className="bg-white p-4 rounded-2xl shadow">
           <div className="flex justify-between text-sm mb-2">
