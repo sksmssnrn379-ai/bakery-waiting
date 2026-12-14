@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 
-// 자주 등록하는 대표 빵 메뉴 프리셋 (원하는 메뉴와 가격으로 자유롭게 수정 가능)
 const BREAD_PRESETS = [
     { name: '소금빵', price: 3000, defaultQty: 30 },
     { name: '튀김소보로', price: 2500, defaultQty: 40 },
@@ -17,20 +16,16 @@ export default function AdminPage() {
     const [breads, setBreads] = useState<any[]>([]);
     const [queues, setQueues] = useState<any[]>([]);
 
-    // 저장된 영업 종료 리포트(과거 회차) 목록 및 선택된 리포트 상세
     const [closedReports, setClosedReports] = useState<any[]>([]);
     const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
     const [reportDetail, setReportDetail] = useState<any>(null);
 
-    // 새 회차 생성용 입력 상태
     const [newTitle, setNewTitle] = useState('');
     const [maxQtyLimit, setMaxQtyLimit] = useState<number>(4);
 
-    // 현재 회차의 구매 한도 수정용 입력 상태
     const [editMaxQty, setEditMaxQty] = useState<string>('4');
     const [isEditingQty, setIsEditingQty] = useState(false);
 
-    // 새 빵 메뉴 추가용 입력 상태
     const [breadName, setBreadName] = useState('');
     const [breadPrice, setBreadPrice] = useState('');
     const [breadQty, setBreadQty] = useState('30');
@@ -128,7 +123,6 @@ export default function AdminPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // 1. 새 영업 회차 생성
     const handleCreateSession = async () => {
         if (!newTitle.trim()) return alert('회차 이름을 입력해 주세요.');
         const limitVal = Number(maxQtyLimit) || 4;
@@ -149,7 +143,6 @@ export default function AdminPage() {
         }
     };
 
-    // 2. 현재 회차 1인 최대 구매 개수 수정
     const handleUpdateMaxQty = async () => {
         if (!session) return;
         const limitVal = Number(editMaxQty);
@@ -168,7 +161,6 @@ export default function AdminPage() {
         }
     };
 
-    // 3. 영업 시작 / 마감 토글
     const handleToggleOpen = async () => {
         if (!session) return;
         const nextState = !session.is_open;
@@ -191,7 +183,6 @@ export default function AdminPage() {
         }
     };
 
-    // 4. 빵 메뉴 추가 (직접 입력 및 프리셋 공용, 중복 및 연타 방지)
     const addBreadItem = async (name: string, price: number, qty: number) => {
         if (isAddingBread) return;
         if (!session) return alert('먼저 회차를 생성해 주세요.');
@@ -233,7 +224,6 @@ export default function AdminPage() {
         addBreadItem(breadName, Number(breadPrice), Number(breadQty));
     };
 
-    // 4-1. 잘못 등록한 빵 메뉴 삭제 (예약 내역이 없을 때만 가능)
     const handleDeleteBread = async (breadId: number, name: string) => {
         if (!confirm(`'${name}' 메뉴를 삭제하시겠습니까?`)) return;
         const { error } = await supabase.from('breads').delete().eq('id', breadId);
@@ -244,17 +234,25 @@ export default function AdminPage() {
         }
     };
 
-    // 5. 빵 남은 수량 수동 조정
-    const handleAdjustRemain = async (breadId: number, currentRemain: number, delta: number) => {
-        const next = Math.max(0, currentRemain + delta);
+    // 기존 빵 수량 증감 (-1, +1, +10, +20) 및 총 준비 수량 동기화
+    const handleAdjustRemain = async (bread: any, delta: number) => {
+        const currentRemain = bread.remain_qty ?? 0;
+        const currentTotal = bread.total_qty ?? currentRemain;
+        const nextRemain = Math.max(0, currentRemain + delta);
+        const actualDiff = nextRemain - currentRemain;
+        const nextTotal = Math.max(0, currentTotal + actualDiff);
+
         const { error } = await supabase
             .from('breads')
-            .update({ remain_qty: next })
-            .eq('id', breadId);
+            .update({
+                remain_qty: nextRemain,
+                total_qty: nextTotal,
+            })
+            .eq('id', bread.id);
+
         if (!error) fetchAdminData();
     };
 
-    // 6. 대기 손님 상태 변경
     const handleQueueStatus = async (queueId: number, status: string) => {
         const { error } = await supabase
             .from('queues')
@@ -269,7 +267,7 @@ export default function AdminPage() {
                 <div>
                     <h1 className="text-xl font-bold">매장 운영자 관리 페이지 (/admin)</h1>
                     <p className="text-xs text-gray-400 mt-0.5">
-                        회차 오픈 전 빵 메뉴와 1인 구매 수량 제한을 설정하세요.
+                        회차 오픈 전/중 빵 메뉴 수량과 1인 구매 제한을 설정하세요.
                     </p>
                 </div>
                 {session && (
@@ -368,12 +366,11 @@ export default function AdminPage() {
                 )}
             </section>
 
-            {/* 2. 오늘의 빵 메뉴 및 재고 등록 (원클릭 프리셋 + 빠른 수량 버튼) */}
+            {/* 2. 오늘의 빵 메뉴 및 재고 등록 */}
             {session && (
                 <section className="bg-white p-5 rounded-2xl shadow mb-6">
                     <h2 className="font-bold text-base mb-3">2. 빵 메뉴 및 수량 설정</h2>
 
-                    {/* 원클릭 자주 쓰는 메뉴 프리셋 */}
                     <div className="mb-3">
                         <div className="text-xs font-bold text-gray-500 mb-1.5">
                             빠른 메뉴 추가 (클릭 즉시 기본 수량으로 등록)
@@ -403,7 +400,6 @@ export default function AdminPage() {
                         </div>
                     </div>
 
-                    {/* 직접 입력 및 빠른 수량 선택 */}
                     <div className="bg-gray-50 p-3 rounded-xl border mb-4 space-y-2">
                         <div className="flex flex-wrap gap-2">
                             <input
@@ -455,7 +451,7 @@ export default function AdminPage() {
                         </div>
                     </div>
 
-                    {/* 등록된 빵 목록 */}
+                    {/* 등록된 빵 목록 (-1, +1, +10, +20 즉시 수량 보충) */}
                     <div className="space-y-2">
                         {breads.map((b) => (
                             <div
@@ -467,29 +463,46 @@ export default function AdminPage() {
                                     <span className="text-xs text-gray-500">
                                         ({b.price.toLocaleString()}원)
                                     </span>
+                                    <div className="text-[11px] text-gray-400">
+                                        총 준비: {b.total_qty}개
+                                    </div>
                                 </div>
-                                <div className="flex items-center gap-2">
-                                    <span className="text-sm font-bold text-amber-700">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-sm font-bold text-amber-700 mr-1">
                                         남은 수량: {b.remain_qty}개
                                     </span>
                                     <button
                                         type="button"
-                                        onClick={() => handleAdjustRemain(b.id, b.remain_qty, -1)}
-                                        className="w-7 h-7 bg-gray-200 rounded font-bold"
+                                        onClick={() => handleAdjustRemain(b, -1)}
+                                        className="w-7 h-7 bg-gray-200 hover:bg-gray-300 rounded font-bold text-xs"
                                     >
-                                        -
+                                        -1
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => handleAdjustRemain(b.id, b.remain_qty, 1)}
-                                        className="w-7 h-7 bg-gray-200 rounded font-bold"
+                                        onClick={() => handleAdjustRemain(b, 1)}
+                                        className="w-7 h-7 bg-gray-200 hover:bg-gray-300 rounded font-bold text-xs"
                                     >
-                                        +
+                                        +1
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleAdjustRemain(b, 10)}
+                                        className="px-2 h-7 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded font-bold text-xs"
+                                    >
+                                        +10
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleAdjustRemain(b, 20)}
+                                        className="px-2 h-7 bg-amber-500 hover:bg-amber-600 text-white rounded font-bold text-xs"
+                                    >
+                                        +20
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => handleDeleteBread(b.id, b.name)}
-                                        className="text-xs text-red-600 hover:underline ml-1"
+                                        className="text-xs text-red-600 hover:underline ml-1.5"
                                     >
                                         삭제
                                     </button>
@@ -577,7 +590,7 @@ export default function AdminPage() {
                 </section>
             )}
 
-            {/* 4. 저장된 영업 종료 리포트 (고정 정렬 및 상세 조회) */}
+            {/* 4. 저장된 영업 종료 리포트 */}
             <section className="bg-white p-5 rounded-2xl shadow">
                 <h2 className="font-bold text-base mb-3">
                     4. 저장된 영업 종료 리포트 ({closedReports.length}건)
