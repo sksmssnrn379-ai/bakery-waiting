@@ -72,6 +72,17 @@ export default function CustomerPage() {
     }
   };
 
+  const clearQueueState = () => {
+    localStorage.removeItem('myQueueNum');
+    localStorage.removeItem('mySessionId');
+    setMyQueueNum(null);
+    setLookupNum('');
+    setMyQueueInfo(null);
+    setOneTimeReceipt(null);
+    setAheadCount(0);
+    prevStatusRef.current = null;
+  };
+
   const fetchData = async () => {
     const { data: sess } = await supabase
       .from('sessions')
@@ -82,73 +93,76 @@ export default function CustomerPage() {
 
     setSession(sess);
 
-    if (sess) {
-      // 새 회차가 시작되었으면 이전 회차에 저장된 대기번호 자동 초기화
-      const savedSessionId = localStorage.getItem('mySessionId');
-      if (savedSessionId && Number(savedSessionId) !== sess.id) {
-        localStorage.removeItem('myQueueNum');
-        localStorage.removeItem('mySessionId');
-        setMyQueueNum(null);
-        setLookupNum('');
-        setMyQueueInfo(null);
-        setOneTimeReceipt(null);
-        prevStatusRef.current = null;
-        return;
+    if (!sess || !sess.is_open) {
+      // 영업이 종료되었거나 오픈 전이면 대기 정보 초기화 및 비노출
+      clearQueueState();
+      setBreads([]);
+      return;
+    }
+
+    // 영업중일 때: 저장된 회차 ID가 없거나 현재 회차와 다르면 이전 번호 삭제
+    const savedSessionId = localStorage.getItem('mySessionId');
+    if (!savedSessionId || Number(savedSessionId) !== sess.id) {
+      if (localStorage.getItem('myQueueNum') || myQueueNum) {
+        clearQueueState();
+      }
+    }
+
+    const { data: breadList } = await supabase
+      .from('breads')
+      .select('id, name, price, remain_qty')
+      .eq('session_id', sess.id)
+      .order('id', { ascending: true });
+    setBreads(breadList || []);
+
+    const targetNum = lookupNum ? Number(lookupNum) : myQueueNum;
+    if (targetNum) {
+      const { data: qData } = await supabase
+        .from('queues')
+        .select('queue_number, status, reservations(quantity, breads(name))')
+        .eq('session_id', sess.id)
+        .eq('queue_number', targetNum)
+        .single();
+
+      setMyQueueInfo(qData || null);
+
+      if (qData) {
+        if (
+          qData.status === 'CALLED' &&
+          prevStatusRef.current !== 'CALLED'
+        ) {
+          setShowCallModal(true);
+          triggerCallAlert();
+        }
+        prevStatusRef.current = qData.status;
       }
 
-      if (sess.is_open) {
-        const { data: breadList } = await supabase
-          .from('breads')
-          .select('id, name, price, remain_qty')
-          .eq('session_id', sess.id)
-          .order('id', { ascending: true });
-        setBreads(breadList || []);
-      }
-
-      const targetNum = lookupNum ? Number(lookupNum) : myQueueNum;
-      if (targetNum) {
-        const { data: qData } = await supabase
+      if (qData && qData.status === 'WAITING') {
+        const { count } = await supabase
           .from('queues')
-          .select('queue_number, status, reservations(quantity, breads(name))')
+          .select('id', { count: 'exact', head: true })
           .eq('session_id', sess.id)
-          .eq('queue_number', targetNum)
-          .single();
-
-        setMyQueueInfo(qData || null);
-
-        if (qData) {
-          if (
-            qData.status === 'CALLED' &&
-            prevStatusRef.current !== 'CALLED'
-          ) {
-            setShowCallModal(true);
-            triggerCallAlert();
-          }
-          prevStatusRef.current = qData.status;
-        }
-
-        if (qData && qData.status === 'WAITING') {
-          const { count } = await supabase
-            .from('queues')
-            .select('id', { count: 'exact', head: true })
-            .eq('session_id', sess.id)
-            .eq('status', 'WAITING')
-            .lt('queue_number', targetNum);
-          setAheadCount(count || 0);
-        } else {
-          setAheadCount(0);
-        }
+          .eq('status', 'WAITING')
+          .lt('queue_number', targetNum);
+        setAheadCount(count || 0);
       } else {
-        setMyQueueInfo(null);
+        setAheadCount(0);
       }
+    } else {
+      setMyQueueInfo(null);
     }
   };
 
   useEffect(() => {
     const savedNum = localStorage.getItem('myQueueNum');
-    if (savedNum) {
+    const savedSessionId = localStorage.getItem('mySessionId');
+    // 회차 ID가 함께 저장된 유효한 기록만 초기 복원
+    if (savedNum && savedSessionId) {
       setMyQueueNum(Number(savedNum));
       setLookupNum(savedNum);
+    } else {
+      localStorage.removeItem('myQueueNum');
+      localStorage.removeItem('mySessionId');
     }
   }, []);
 
@@ -308,84 +322,88 @@ export default function CustomerPage() {
         </p>
       </header>
 
-      <section className="bg-white p-4 rounded-2xl shadow mb-4">
-        <h2 className="font-bold text-sm text-gray-600 mb-2">내 대기 순서 확인</h2>
-        <div className="flex gap-2 mb-3">
-          <input
-            type="number"
-            placeholder="대기번호 입력"
-            value={lookupNum}
-            onChange={(e) => setLookupNum(e.target.value)}
-            className="border rounded-lg px-3 py-2 w-full text-sm"
-          />
-          <button
-            onClick={() => {
-              unlockAudio();
-              setOneTimeReceipt(null);
-              prevStatusRef.current = null;
-              fetchData();
-            }}
-            className="bg-gray-800 text-white px-4 py-2 rounded-lg text-sm whitespace-nowrap"
-          >
-            조회
-          </button>
-        </div>
-
-        {myQueueInfo ? (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-center">
-            <div className="text-sm text-gray-500">대기번호</div>
-            <div className="text-3xl font-extrabold text-amber-700 my-1">
-              {myQueueInfo.queue_number}번
-            </div>
-
-            <div className="text-[11px] text-gray-400 my-1">
-              * 수령 확인 코드는 예약 직후 1회만 안내됩니다
-            </div>
-
-            <div className="my-2">
-              {myQueueInfo.status === 'WAITING' && (
-                <span className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-bold">
-                  대기중 (내 앞 대기: {aheadCount}팀)
-                </span>
-              )}
-              {myQueueInfo.status === 'CALLED' && (
-                <div className="space-y-1">
-                  <span className="bg-red-500 text-white px-3 py-1 rounded-full text-sm font-bold animate-pulse inline-block">
-                    호출됨! 카운터로 와주세요
-                  </span>
-                  <div>
-                    <button
-                      onClick={() => {
-                        triggerCallAlert();
-                        setShowCallModal(true);
-                      }}
-                      className="text-xs text-red-600 underline font-semibold mt-1"
-                    >
-                      호출 알림창 다시 보기
-                    </button>
-                  </div>
-                </div>
-              )}
-              {myQueueInfo.status === 'COMPLETED' && (
-                <span className="bg-gray-200 text-gray-700 px-3 py-1 rounded-full text-sm font-bold">
-                  수령 완료
-                </span>
-              )}
-            </div>
-            <div className="text-xs text-gray-600 mt-2">
-              예약 내역:{' '}
-              {myQueueInfo.reservations
-                ?.map((r: any) => `${r.breads?.name} ${r.quantity}개`)
-                .join(', ')}
-            </div>
+      {/* 내 대기번호 조회 (영업중일 때만 표시) */}
+      {session && session.is_open && (
+        <section className="bg-white p-4 rounded-2xl shadow mb-4">
+          <h2 className="font-bold text-sm text-gray-600 mb-2">내 대기 순서 확인</h2>
+          <div className="flex gap-2 mb-3">
+            <input
+              type="number"
+              placeholder="대기번호 입력"
+              value={lookupNum}
+              onChange={(e) => setLookupNum(e.target.value)}
+              className="border rounded-lg px-3 py-2 w-full text-sm"
+            />
+            <button
+              onClick={() => {
+                unlockAudio();
+                setOneTimeReceipt(null);
+                prevStatusRef.current = null;
+                fetchData();
+              }}
+              className="bg-gray-800 text-white px-4 py-2 rounded-lg text-sm whitespace-nowrap"
+            >
+              조회
+            </button>
           </div>
-        ) : (
-          <p className="text-xs text-gray-400 text-center">
-            예약 후 발급된 대기번호로 상태를 확인할 수 있습니다.
-          </p>
-        )}
-      </section>
 
+          {myQueueInfo ? (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-center">
+              <div className="text-sm text-gray-500">대기번호</div>
+              <div className="text-3xl font-extrabold text-amber-700 my-1">
+                {myQueueInfo.queue_number}번
+              </div>
+
+              <div className="text-[11px] text-gray-400 my-1">
+                * 수령 확인 코드는 예약 직후 1회만 안내됩니다
+              </div>
+
+              <div className="my-2">
+                {myQueueInfo.status === 'WAITING' && (
+                  <span className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-bold">
+                    대기중 (내 앞 대기: {aheadCount}팀)
+                  </span>
+                )}
+                {myQueueInfo.status === 'CALLED' && (
+                  <div className="space-y-1">
+                    <span className="bg-red-500 text-white px-3 py-1 rounded-full text-sm font-bold animate-pulse inline-block">
+                      호출됨! 카운터로 와주세요
+                    </span>
+                    <div>
+                      <button
+                        onClick={() => {
+                          triggerCallAlert();
+                          setShowCallModal(true);
+                        }}
+                        className="text-xs text-red-600 underline font-semibold mt-1"
+                      >
+                        호출 알림창 다시 보기
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {myQueueInfo.status === 'COMPLETED' && (
+                  <span className="bg-gray-200 text-gray-700 px-3 py-1 rounded-full text-sm font-bold">
+                    수령 완료
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-gray-600 mt-2">
+                예약 내역:{' '}
+                {myQueueInfo.reservations
+                  ?.map((r: any) => `${r.breads?.name} ${r.quantity}개`)
+                  .join(', ')}
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-gray-400 text-center">
+              예약 후 발급된 대기번호로 상태를 확인할 수 있습니다.
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* 오늘의 빵 목록 */}
       <section className="bg-white p-4 rounded-2xl shadow mb-4">
         <div className="flex justify-between items-center mb-3">
           <h2 className="font-bold text-base">오늘의 빵 메뉴</h2>
@@ -450,6 +468,7 @@ export default function CustomerPage() {
         )}
       </section>
 
+      {/* 결제 영역 */}
       {session?.is_open && (
         <section className="bg-white p-4 rounded-2xl shadow">
           <div className="flex justify-between text-sm mb-2">

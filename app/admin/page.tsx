@@ -53,12 +53,16 @@ export default function AdminPage() {
                 .order('id', { ascending: true });
             setBreads(breadList || []);
 
-            const { data: queueList } = await supabase
-                .from('queues')
-                .select('*, reservations(quantity, breads(name, price))')
-                .eq('session_id', sess.id)
-                .order('queue_number', { ascending: true });
-            setQueues(queueList || []);
+            if (sess.is_open) {
+                const { data: queueList } = await supabase
+                    .from('queues')
+                    .select('*, reservations(quantity, breads(name, price))')
+                    .eq('session_id', sess.id)
+                    .order('queue_number', { ascending: true });
+                setQueues(queueList || []);
+            } else {
+                setQueues([]);
+            }
         }
 
         const { data: pastSessions } = await supabase
@@ -234,7 +238,6 @@ export default function AdminPage() {
         }
     };
 
-    // 기존 빵 수량 증감 (-1, +1, +10, +20) 및 총 준비 수량 동기화
     const handleAdjustRemain = async (bread: any, delta: number) => {
         const currentRemain = bread.remain_qty ?? 0;
         const currentTotal = bread.total_qty ?? currentRemain;
@@ -451,7 +454,6 @@ export default function AdminPage() {
                         </div>
                     </div>
 
-                    {/* 등록된 빵 목록 (-1, +1, +10, +20 즉시 수량 보충) */}
                     <div className="space-y-2">
                         {breads.map((b) => (
                             <div
@@ -518,8 +520,8 @@ export default function AdminPage() {
                 </section>
             )}
 
-            {/* 3. 실시간 대기열 및 수령 코드 대조 */}
-            {session && (
+            {/* 3. 실시간 대기열 및 수령 코드 대조 (영업중일 때만 표시) */}
+            {session && session.is_open && (
                 <section className="bg-white p-5 rounded-2xl shadow mb-6">
                     <h2 className="font-bold text-base mb-3">
                         3. 실시간 대기열 관리 (총 {queues.length}팀)
