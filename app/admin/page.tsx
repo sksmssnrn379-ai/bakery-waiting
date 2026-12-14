@@ -8,12 +8,18 @@ export default function AdminPage() {
     const [breads, setBreads] = useState<any[]>([]);
     const [queues, setQueues] = useState<any[]>([]);
 
+    // 저장된 영업 종료 리포트(과거 회차) 목록 및 선택된 리포트 상세
+    const [closedReports, setClosedReports] = useState<any[]>([]);
+    const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
+    const [reportDetail, setReportDetail] = useState<any>(null);
+
     // 새 회차 생성용 입력 상태
     const [newTitle, setNewTitle] = useState('');
     const [maxQtyLimit, setMaxQtyLimit] = useState<number>(4);
 
-    // 현재 회차의 구매 한도 수정용 입력 상태
-    const [editMaxQty, setEditMaxQty] = useState<number>(4);
+    // 현재 회차의 구매 한도 수정용 입력 상태 (사용자가 입력 중일 때 덮어쓰지 않도록 분리)
+    const [editMaxQty, setEditMaxQty] = useState<string>('4');
+    const [isEditingQty, setIsEditingQty] = useState(false);
 
     // 새 빵 메뉴 추가용 입력 상태
     const [breadName, setBreadName] = useState('');
@@ -21,6 +27,7 @@ export default function AdminPage() {
     const [breadQty, setBreadQty] = useState('');
 
     const fetchAdminData = async () => {
+        // 1. 가장 최근 회차 조회 (id 내림차순 고정)
         const { data: sess } = await supabase
             .from('sessions')
             .select('*')
@@ -31,7 +38,9 @@ export default function AdminPage() {
         setSession(sess);
 
         if (sess) {
-            setEditMaxQty(sess.max_qty_per_person ?? 4);
+            if (!isEditingQty) {
+                setEditMaxQty(String(sess.max_qty_per_person ?? 4));
+            }
 
             const { data: breadList } = await supabase
                 .from('breads')
@@ -47,17 +56,75 @@ export default function AdminPage() {
                 .order('queue_number', { ascending: true });
             setQueues(queueList || []);
         }
+
+        // 2. 저장된 영업 종료 리포트 목록 조회 (정렬 순서 고정: 최신 종료순)
+        const { data: pastSessions } = await supabase
+            .from('sessions')
+            .select('id, title, is_open, last_queue_num, max_qty_per_person, created_at')
+            .eq('is_open', false)
+            .order('id', { ascending: false })
+            .limit(20);
+
+        setClosedReports(pastSessions || []);
     };
 
+    // 특정 종료 회차의 리포트 상세 내역 조회
+    const loadReportDetail = async (targetSessionId: number) => {
+        setSelectedReportId(targetSessionId);
+
+        const { data: targetSess } = await supabase
+            .from('sessions')
+            .select('*')
+            .eq('id', targetSessionId)
+            .single();
+
+        const { data: targetBreads } = await supabase
+            .from('breads')
+            .select('*')
+            .eq('session_id', targetSessionId)
+            .order('id', { ascending: true });
+
+        const { data: targetQueues } = await supabase
+            .from('queues')
+            .select('*, reservations(quantity, breads(name, price))')
+            .eq('session_id', targetSessionId)
+            .order('queue_number', { ascending: true });
+
+        if (targetSess) {
+            const completedQueues = (targetQueues || []).filter(
+                (q) => q.status === 'COMPLETED'
+            );
+            const totalSales = completedQueues.reduce((sum, q) => {
+                const qSum = (q.reservations || []).reduce(
+                    (s: number, r: any) => s + r.quantity * (r.breads?.price || 0),
+                    0
+                );
+                return sum + qSum;
+            }, 0);
+
+            setReportDetail({
+                session: targetSess,
+                breads: targetBreads || [],
+                queues: targetQueues || [],
+                completedCount: completedQueues.length,
+                totalSales,
+            });
+        }
+    };
+
+    // 타이머 중복 생성을 막기 위해 마운트 시 1회만 인터벌 등록
     useEffect(() => {
         fetchAdminData();
-        const timer = setInterval(fetchAdminData, 5000);
+        const timer = setInterval(() => {
+            fetchAdminData();
+        }, 5000);
         return () => clearInterval(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // 1. 새 영업 회차 생성 (영업 시작 전 준비 상태)
+    // 1. 새 영업 회차 생성
     const handleCreateSession = async () => {
-        if (!newTitle.trim()) return alert('회차 이름을 입력해 주세요. (예: 12월 14일 오전 1차)');
+        if (!newTitle.trim()) return alert('회차 이름을 입력해 주세요.');
         const limitVal = Number(maxQtyLimit) || 4;
 
         const { error } = await supabase.from('sessions').insert({
@@ -70,12 +137,13 @@ export default function AdminPage() {
         if (error) alert('회차 생성 실패: ' + error.message);
         else {
             setNewTitle('');
+            setIsEditingQty(false);
             alert(`새 회차가 준비 상태로 생성되었습니다. (1인 최대 ${limitVal}개 제한)`);
             fetchAdminData();
         }
     };
 
-    // 2. 현재 회차 1인 최대 구매 개수 수정 (영업 시작 전/중 가능)
+    // 2. 현재 회차 1인 최대 구매 개수 수정
     const handleUpdateMaxQty = async () => {
         if (!session) return;
         const limitVal = Number(editMaxQty);
@@ -88,6 +156,7 @@ export default function AdminPage() {
 
         if (error) alert('한도 변경 실패: ' + error.message);
         else {
+            setIsEditingQty(false);
             alert(`1인 최대 구매 수량이 ${limitVal}개로 저장되었습니다.`);
             fetchAdminData();
         }
@@ -98,8 +167,8 @@ export default function AdminPage() {
         if (!session) return;
         const nextState = !session.is_open;
         const msg = nextState
-            ? '영업을 시작(오픈)하시겠습니까? 손님들이 예약할 수 있게 됩니다.'
-            : '영업을 종료(마감)하시겠습니까? 추가 예약이 차단됩니다.';
+            ? '영업을 시작(오픈)하시겠습니까?'
+            : '영업을 종료(마감)하고 리포트를 저장하시겠습니까?';
         if (!confirm(msg)) return;
 
         const { error } = await supabase
@@ -108,10 +177,15 @@ export default function AdminPage() {
             .eq('id', session.id);
 
         if (error) alert('상태 변경 실패: ' + error.message);
-        else fetchAdminData();
+        else {
+            await fetchAdminData();
+            if (!nextState) {
+                loadReportDetail(session.id);
+            }
+        }
     };
 
-    // 4. 빵 메뉴 및 초기 재고 등록
+    // 4. 빵 메뉴 추가
     const handleAddBread = async () => {
         if (!session) return alert('먼저 회차를 생성해 주세요.');
         if (!breadName.trim() || !breadPrice || !breadQty) {
@@ -145,7 +219,7 @@ export default function AdminPage() {
         if (!error) fetchAdminData();
     };
 
-    // 6. 대기 손님 상태 변경 (호출 / 수령완료 / 취소)
+    // 6. 대기 손님 상태 변경
     const handleQueueStatus = async (queueId: number, status: string) => {
         const { error } = await supabase
             .from('queues')
@@ -177,7 +251,6 @@ export default function AdminPage() {
             <section className="bg-white p-5 rounded-2xl shadow mb-6">
                 <h2 className="font-bold text-base mb-3">1. 영업 회차 및 구매 수량 제한 관리</h2>
 
-                {/* 새 회차 만들기 */}
                 <div className="flex flex-wrap gap-2 items-center pb-4 border-b">
                     <input
                         type="text"
@@ -206,7 +279,6 @@ export default function AdminPage() {
                     </button>
                 </div>
 
-                {/* 현재 활성 회차 상태 및 한도 수정 */}
                 {session && (
                     <div className="mt-4 space-y-3">
                         <div className="flex flex-wrap justify-between items-center gap-2">
@@ -225,7 +297,6 @@ export default function AdminPage() {
                             </button>
                         </div>
 
-                        {/* 영업 시작 전/중 1인 구매 한도 변경 바 */}
                         <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
                             <div className="text-xs text-amber-900">
                                 현재 적용 중인 1인 최대 구매 제한:{' '}
@@ -239,7 +310,11 @@ export default function AdminPage() {
                                     min={1}
                                     max={50}
                                     value={editMaxQty}
-                                    onChange={(e) => setEditMaxQty(Number(e.target.value))}
+                                    onFocus={() => setIsEditingQty(true)}
+                                    onChange={(e) => {
+                                        setIsEditingQty(true);
+                                        setEditMaxQty(e.target.value);
+                                    }}
                                     className="border rounded-lg px-2 py-1 w-16 text-sm text-center font-bold bg-white"
                                 />
                                 <span className="text-xs text-gray-600">개</span>
@@ -318,18 +393,13 @@ export default function AdminPage() {
                                 </div>
                             </div>
                         ))}
-                        {breads.length === 0 && (
-                            <p className="text-xs text-gray-400 text-center py-4">
-                                등록된 빵이 없습니다. 위에서 빵 메뉴를 추가한 뒤 영업을 시작하세요.
-                            </p>
-                        )}
                     </div>
                 </section>
             )}
 
             {/* 3. 실시간 대기열 및 수령 코드 대조 */}
             {session && (
-                <section className="bg-white p-5 rounded-2xl shadow">
+                <section className="bg-white p-5 rounded-2xl shadow mb-6">
                     <h2 className="font-bold text-base mb-3">
                         3. 실시간 대기열 관리 (총 {queues.length}팀)
                     </h2>
@@ -396,6 +466,97 @@ export default function AdminPage() {
                     </div>
                 </section>
             )}
+
+            {/* 4. 저장된 영업 종료 리포트 (고정 정렬 및 상세 조회) */}
+            <section className="bg-white p-5 rounded-2xl shadow">
+                <h2 className="font-bold text-base mb-3">
+                    4. 저장된 영업 종료 리포트 ({closedReports.length}건)
+                </h2>
+
+                {closedReports.length === 0 ? (
+                    <p className="text-xs text-gray-400 py-3">
+                        아직 종료된 영업 리포트가 없습니다.
+                    </p>
+                ) : (
+                    <div className="flex flex-wrap gap-2 mb-4">
+                        {closedReports.map((rep) => (
+                            <button
+                                key={rep.id}
+                                onClick={() => loadReportDetail(rep.id)}
+                                className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${selectedReportId === rep.id
+                                        ? 'bg-gray-900 text-white border-gray-900'
+                                        : 'bg-gray-50 text-gray-700 hover:bg-gray-100 border-gray-200'
+                                    }`}
+                            >
+                                #{rep.id} {rep.title} (총 {rep.last_queue_num}팀)
+                            </button>
+                        ))}
+                    </div>
+                )}
+
+                {reportDetail && (
+                    <div className="bg-gray-50 border rounded-2xl p-4 space-y-3">
+                        <div className="flex justify-between items-center border-b pb-2">
+                            <div>
+                                <span className="text-xs text-gray-500">리포트 상세 내역</span>
+                                <h3 className="font-extrabold text-base text-gray-900">
+                                    {reportDetail.session.title}
+                                </h3>
+                            </div>
+                            <button
+                                onClick={() => {
+                                    setSelectedReportId(null);
+                                    setReportDetail(null);
+                                }}
+                                className="text-xs text-gray-500 underline"
+                            >
+                                닫기
+                            </button>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                            <div className="bg-white p-2.5 rounded-xl border">
+                                <div className="text-[11px] text-gray-500">총 대기 발급</div>
+                                <div className="text-base font-extrabold text-gray-800">
+                                    {reportDetail.queues.length}팀
+                                </div>
+                            </div>
+                            <div className="bg-white p-2.5 rounded-xl border">
+                                <div className="text-[11px] text-gray-500">수령 완료</div>
+                                <div className="text-base font-extrabold text-green-700">
+                                    {reportDetail.completedCount}팀
+                                </div>
+                            </div>
+                            <div className="bg-white p-2.5 rounded-xl border">
+                                <div className="text-[11px] text-gray-500">완료 매출 합계</div>
+                                <div className="text-base font-extrabold text-amber-700">
+                                    {reportDetail.totalSales.toLocaleString()}원
+                                </div>
+                            </div>
+                        </div>
+
+                        <div>
+                            <div className="text-xs font-bold text-gray-600 mb-1.5">품목별 판매 현황</div>
+                            <div className="space-y-1">
+                                {reportDetail.breads.map((b: any) => {
+                                    const sold = (b.total_qty ?? 0) - (b.remain_qty ?? 0);
+                                    return (
+                                        <div
+                                            key={b.id}
+                                            className="flex justify-between text-xs bg-white px-3 py-2 rounded-lg border"
+                                        >
+                                            <span className="font-semibold">{b.name}</span>
+                                            <span>
+                                                판매 <strong>{sold}개</strong> / 준비 {b.total_qty}개 (잔여 {b.remain_qty}개)
+                                            </span>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </div>
+                )}
+            </section>
         </div>
     );
 }
