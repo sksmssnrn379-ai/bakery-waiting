@@ -1,740 +1,493 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 
-const BREAD_PRESETS = [
-  { name: '소금빵', price: 3000, defaultQty: 30 },
-  { name: '튀김소보로', price: 2500, defaultQty: 40 },
-  { name: '판타롱부추빵', price: 2800, defaultQty: 30 },
-  { name: '명란바게트', price: 4500, defaultQty: 20 },
-  { name: '크림치즈식빵', price: 5500, defaultQty: 15 },
-];
-
-export default function AdminPage() {
+export default function CustomerPage() {
   const [session, setSession] = useState<any>(null);
   const [breads, setBreads] = useState<any[]>([]);
-  const [queues, setQueues] = useState<any[]>([]);
+  const [cart, setCart] = useState<{ [id: number]: number }>({});
+  const [myQueueNum, setMyQueueNum] = useState<number | null>(null);
+  const [lookupNum, setLookupNum] = useState('');
+  const [myQueueInfo, setMyQueueInfo] = useState<any>(null);
+  const [aheadCount, setAheadCount] = useState<number>(0);
+  const [loading, setLoading] = useState(false);
 
-  const [closedReports, setClosedReports] = useState<any[]>([]);
-  const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
-  const [reportDetail, setReportDetail] = useState<any>(null);
+  const [oneTimeReceipt, setOneTimeReceipt] = useState<{
+    queueNumber: number;
+    pickupCode: string;
+  } | null>(null);
 
-  const [newTitle, setNewTitle] = useState('');
-  const [maxQtyLimit, setMaxQtyLimit] = useState<number>(4);
+  const [showCallModal, setShowCallModal] = useState(false);
+  const prevStatusRef = useRef<string | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
-  const [editMaxQty, setEditMaxQty] = useState<string>('4');
-  const [isEditingQty, setIsEditingQty] = useState(false);
+  const maxTotalQty = session?.max_qty_per_person ?? 4;
 
-  const [breadName, setBreadName] = useState('');
-  const [breadPrice, setBreadPrice] = useState('');
-  const [breadQty, setBreadQty] = useState('30');
-  const [isAddingBread, setIsAddingBread] = useState(false);
+  const unlockAudio = () => {
+    try {
+      const AudioContextClass =
+        window.AudioContext || (window as any).webkitAudioContext;
+      if (!audioCtxRef.current && AudioContextClass) {
+        audioCtxRef.current = new AudioContextClass();
+      }
+      if (audioCtxRef.current?.state === 'suspended') {
+        audioCtxRef.current.resume();
+      }
+    } catch {
+      // 오디오 미지원 환경 무시
+    }
+  };
 
-  const fetchAdminData = async () => {
+  const triggerCallAlert = () => {
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      navigator.vibrate([300, 150, 400]);
+    }
+
+    try {
+      unlockAudio();
+      const ctx = audioCtxRef.current;
+      if (!ctx) return;
+
+      const playTone = (freq: number, startOffset: number, duration: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+        gain.gain.setValueAtTime(0.3, ctx.currentTime + startOffset);
+        gain.gain.exponentialRampToValueAtTime(
+          0.001,
+          ctx.currentTime + startOffset + duration
+        );
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + startOffset);
+        osc.stop(ctx.currentTime + startOffset + duration);
+      };
+
+      playTone(659.25, 0, 0.25);
+      playTone(880.0, 0.22, 0.45);
+    } catch {
+      // 자동재생 정책 차단 시 팝업/진동으로 대체
+    }
+  };
+
+  const clearQueueState = () => {
+    localStorage.removeItem('myQueueNum');
+    localStorage.removeItem('mySessionId');
+    setMyQueueNum(null);
+    setLookupNum('');
+    setMyQueueInfo(null);
+    setOneTimeReceipt(null);
+    setAheadCount(0);
+    prevStatusRef.current = null;
+  };
+
+  const fetchData = async () => {
     const { data: sess } = await supabase
       .from('sessions')
-      .select('*')
+      .select('id, title, is_open, max_qty_per_person')
       .order('id', { ascending: false })
       .limit(1)
       .single();
 
     setSession(sess);
 
-    if (sess) {
-      if (!isEditingQty) {
-        setEditMaxQty(String(sess.max_qty_per_person ?? 4));
-      }
+    if (!sess || !sess.is_open) {
+      // 영업이 종료되었거나 오픈 전이면 대기 정보 초기화 및 비노출
+      clearQueueState();
+      setBreads([]);
+      return;
+    }
 
-      const { data: breadList } = await supabase
-        .from('breads')
-        .select('*')
-        .eq('session_id', sess.id)
-        .order('id', { ascending: true });
-      setBreads(breadList || []);
-
-      if (sess.is_open) {
-        const { data: queueList } = await supabase
-          .from('queues')
-          .select('*, reservations(quantity, breads(name, price))')
-          .eq('session_id', sess.id)
-          .order('queue_number', { ascending: true });
-        setQueues(queueList || []);
-      } else {
-        setQueues([]);
+    // 영업중일 때: 저장된 회차 ID가 없거나 현재 회차와 다르면 이전 번호 삭제
+    const savedSessionId = localStorage.getItem('mySessionId');
+    if (!savedSessionId || Number(savedSessionId) !== sess.id) {
+      if (localStorage.getItem('myQueueNum') || myQueueNum) {
+        clearQueueState();
       }
     }
 
-    const { data: pastSessions } = await supabase
-      .from('sessions')
-      .select('id, title, is_open, last_queue_num, max_qty_per_person, created_at')
-      .eq('is_open', false)
-      .order('id', { ascending: false })
-      .limit(20);
-
-    setClosedReports(pastSessions || []);
-  };
-
-  const loadReportDetail = async (targetSessionId: number) => {
-    setSelectedReportId(targetSessionId);
-
-    const { data: targetSess } = await supabase
-      .from('sessions')
-      .select('*')
-      .eq('id', targetSessionId)
-      .single();
-
-    const { data: targetBreads } = await supabase
+    const { data: breadList } = await supabase
       .from('breads')
-      .select('*')
-      .eq('session_id', targetSessionId)
+      .select('id, name, price, remain_qty')
+      .eq('session_id', sess.id)
       .order('id', { ascending: true });
+    setBreads(breadList || []);
 
-    const { data: targetQueues } = await supabase
-      .from('queues')
-      .select('*, reservations(quantity, breads(name, price))')
-      .eq('session_id', targetSessionId)
-      .order('queue_number', { ascending: true });
+    const targetNum = lookupNum ? Number(lookupNum) : myQueueNum;
+    if (targetNum) {
+      const { data: qData } = await supabase
+        .from('queues')
+        .select('queue_number, status, reservations(quantity, breads(name))')
+        .eq('session_id', sess.id)
+        .eq('queue_number', targetNum)
+        .single();
 
-    if (targetSess) {
-      const completedQueues = (targetQueues || []).filter(
-        (q) => q.status === 'COMPLETED'
-      );
-      const totalSales = completedQueues.reduce((sum, q) => {
-        const qSum = (q.reservations || []).reduce(
-          (s: number, r: any) => s + r.quantity * (r.breads?.price || 0),
-          0
-        );
-        return sum + qSum;
-      }, 0);
+      setMyQueueInfo(qData || null);
 
-      setReportDetail({
-        session: targetSess,
-        breads: targetBreads || [],
-        queues: targetQueues || [],
-        completedCount: completedQueues.length,
-        totalSales,
-      });
+      if (qData) {
+        if (
+          qData.status === 'CALLED' &&
+          prevStatusRef.current !== 'CALLED'
+        ) {
+          setShowCallModal(true);
+          triggerCallAlert();
+        }
+        prevStatusRef.current = qData.status;
+      }
+
+      if (qData && qData.status === 'WAITING') {
+        const { count } = await supabase
+          .from('queues')
+          .select('id', { count: 'exact', head: true })
+          .eq('session_id', sess.id)
+          .eq('status', 'WAITING')
+          .lt('queue_number', targetNum);
+        setAheadCount(count || 0);
+      } else {
+        setAheadCount(0);
+      }
+    } else {
+      setMyQueueInfo(null);
     }
   };
 
   useEffect(() => {
-    fetchAdminData();
-    const timer = setInterval(() => {
-      fetchAdminData();
-    }, 5000);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const savedNum = localStorage.getItem('myQueueNum');
+    const savedSessionId = localStorage.getItem('mySessionId');
+    // 회차 ID가 함께 저장된 유효한 기록만 초기 복원
+    if (savedNum && savedSessionId) {
+      setMyQueueNum(Number(savedNum));
+      setLookupNum(savedNum);
+    } else {
+      localStorage.removeItem('myQueueNum');
+      localStorage.removeItem('mySessionId');
+    }
   }, []);
 
-  const handleCreateSession = async () => {
-    if (!newTitle.trim()) return alert('회차 이름을 입력해 주세요.');
-    const limitVal = Number(maxQtyLimit) || 4;
+  useEffect(() => {
+    fetchData();
+    const timer = setInterval(fetchData, 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myQueueNum, lookupNum]);
 
-    const { error } = await supabase.from('sessions').insert({
-      title: newTitle.trim(),
-      is_open: false,
-      last_queue_num: 0,
-      max_qty_per_person: limitVal,
-    });
+  const totalSelectedQty = Object.values(cart).reduce((sum, q) => sum + q, 0);
 
-    if (error) alert('회차 생성 실패: ' + error.message);
-    else {
-      setNewTitle('');
-      setIsEditingQty(false);
-      alert(`새 회차가 준비 상태로 생성되었습니다. (1인 최대 ${limitVal}개 제한)`);
-      fetchAdminData();
+  const changeQty = (breadId: number, delta: number, maxQty: number) => {
+    unlockAudio();
+    if (delta > 0 && totalSelectedQty >= maxTotalQty) {
+      return alert(`피크타임 원활한 운영을 위해 1회 최대 ${maxTotalQty}개까지만 예약할 수 있습니다.`);
     }
-  };
 
-  const handleUpdateMaxQty = async () => {
-    if (!session) return;
-    const limitVal = Number(editMaxQty);
-    if (limitVal < 1) return alert('최소 1개 이상으로 설정해 주세요.');
-
-    const { error } = await supabase
-      .from('sessions')
-      .update({ max_qty_per_person: limitVal })
-      .eq('id', session.id);
-
-    if (error) alert('한도 변경 실패: ' + error.message);
-    else {
-      setIsEditingQty(false);
-      alert(`1인 최대 구매 수량이 ${limitVal}개로 저장되었습니다.`);
-      fetchAdminData();
-    }
-  };
-
-  // 영업 시작 / 마감 처리
-  const handleToggleOpen = async () => {
-    if (!session) return;
-
-    // 1. 현재 영업중 -> 영업 마감 처리
-    if (session.is_open) {
-      if (!confirm('영업을 종료(마감)하고 리포트를 저장하시겠습니까?')) return;
-
-      const { error } = await supabase
-        .from('sessions')
-        .update({ is_open: false })
-        .eq('id', session.id);
-
-      if (error) alert('마감 처리 실패: ' + error.message);
-      else {
-        await fetchAdminData();
-        loadReportDetail(session.id);
+    setCart((prev) => {
+      const next = (prev[breadId] || 0) + delta;
+      if (next <= 0) {
+        const copy = { ...prev };
+        delete copy[breadId];
+        return copy;
       }
-      return;
+      if (next > maxQty) return prev;
+      return { ...prev, [breadId]: next };
+    });
+  };
+
+  const handleReserve = async () => {
+    unlockAudio();
+    if (loading) return;
+    if (!session || !session.is_open) return alert('현재 영업 중이 아닙니다.');
+
+    const lastReserveTime = Number(localStorage.getItem('lastReserveTime') || 0);
+    const remainSec = Math.ceil((30000 - (Date.now() - lastReserveTime)) / 1000);
+    if (remainSec > 0) {
+      return alert(`중복 예약을 방지하기 위해 ${remainSec}초 후에 다시 시도해 주세요.`);
     }
 
-    // 2. 현재 마감 상태 -> 새 회차로 영업 시작
-    // 이미 이전 영업에서 대기번호가 발급된 적이 있다면, 대기열을 초기화하기 위해 새 세션을 자동 생성하여 오픈
-    if (session.last_queue_num > 0) {
-      const nextTitle = prompt(
-        '이전 영업의 대기 기록과 분리하기 위해 새 회차로 시작합니다.\n새 회차 이름을 입력해 주세요:',
-        `${session.title} (재오픈)`
+    const items = Object.entries(cart).map(([breadId, quantity]) => ({
+      bread_id: Number(breadId),
+      quantity,
+    }));
+    if (items.length === 0) return alert('예약할 빵을 선택해 주세요.');
+
+    setLoading(true);
+    const { data, error } = await supabase.rpc('create_reservation', {
+      p_session_id: session.id,
+      p_source: 'MOBILE',
+      p_items: items,
+    });
+    setLoading(false);
+
+    if (error) {
+      alert('예약 실패: ' + error.message);
+      fetchData();
+    } else {
+      const issuedNum = data.queue_number;
+      const issuedCode = data.pickup_code;
+
+      localStorage.setItem('lastReserveTime', String(Date.now()));
+      localStorage.setItem('myQueueNum', String(issuedNum));
+      localStorage.setItem('mySessionId', String(session.id));
+
+      prevStatusRef.current = 'WAITING';
+      setCart({});
+      setMyQueueNum(issuedNum);
+      setLookupNum(String(issuedNum));
+
+      setOneTimeReceipt({
+        queueNumber: issuedNum,
+        pickupCode: issuedCode,
+      });
+
+      alert(
+        `예약 완료!\n대기번호: [${issuedNum}번]\n수령 확인 코드: [${issuedCode}]\n\n※ 이 코드는 지금 한 번만 표시되니 꼭 기억하거나 캡처해 주세요!`
       );
-      if (!nextTitle || !nextTitle.trim()) return;
-
-      const { data: createdSess, error: createErr } = await supabase
-        .from('sessions')
-        .insert({
-          title: nextTitle.trim(),
-          is_open: true,
-          last_queue_num: 0,
-          max_qty_per_person: session.max_qty_per_person ?? 4,
-        })
-        .select()
-        .single();
-
-      if (createErr || !createdSess) {
-        return alert('새 회차 시작 실패: ' + createErr?.message);
-      }
-
-      // 기존 회차의 빵 메뉴 구성을 새 회차로 자동 복사 (잔여 수량은 총 준비 수량으로 리셋)
-      if (breads.length > 0) {
-        const copiedBreads = breads.map((b) => ({
-          session_id: createdSess.id,
-          name: b.name,
-          price: b.price,
-          total_qty: b.total_qty ?? b.remain_qty ?? 30,
-          remain_qty: b.total_qty ?? b.remain_qty ?? 30,
-        }));
-        await supabase.from('breads').insert(copiedBreads);
-      }
-
-      alert(`새 회차 [${nextTitle.trim()}] 영업이 시작되었습니다! (대기번호 1번부터 새로 시작)`);
-      await fetchAdminData();
-    } else {
-      // 한 번도 대기번호가 발급되지 않은 준비 상태 회차라면 그대로 오픈
-      if (!confirm('영업을 시작(오픈)하시겠습니까?')) return;
-
-      const { error } = await supabase
-        .from('sessions')
-        .update({ is_open: true })
-        .eq('id', session.id);
-
-      if (error) alert('영업 시작 실패: ' + error.message);
-      else await fetchAdminData();
+      fetchData();
     }
   };
 
-  const addBreadItem = async (name: string, price: number, qty: number) => {
-    if (isAddingBread) return;
-    if (!session) return alert('먼저 회차를 생성해 주세요.');
-
-    const cleanName = name.trim();
-    if (!cleanName || price < 0 || qty <= 0) {
-      return alert('빵 이름, 가격, 수량을 올바르게 입력해 주세요.');
-    }
-
-    const alreadyExists = breads.some((b) => b.name.trim() === cleanName);
-    if (alreadyExists) {
-      return alert(`'${cleanName}' 메뉴는 이미 등록되어 있습니다. 아래 목록에서 수량을 조절해 주세요.`);
-    }
-
-    setIsAddingBread(true);
-    const { error } = await supabase.from('breads').insert({
-      session_id: session.id,
-      name: cleanName,
-      price,
-      total_qty: qty,
-      remain_qty: qty,
-    });
-    setIsAddingBread(false);
-
-    if (error) {
-      alert('빵 등록 실패: ' + error.message);
-    } else {
-      setBreadName('');
-      setBreadPrice('');
-      setBreadQty('30');
-      await fetchAdminData();
-    }
-  };
-
-  const handleAddBread = () => {
-    if (!breadName.trim() || !breadPrice || !breadQty) {
-      return alert('빵 이름, 가격, 수량을 모두 입력해 주세요.');
-    }
-    addBreadItem(breadName, Number(breadPrice), Number(breadQty));
-  };
-
-  const handleDeleteBread = async (breadId: number, name: string) => {
-    if (!confirm(`'${name}' 메뉴를 삭제하시겠습니까?`)) return;
-    const { error } = await supabase.from('breads').delete().eq('id', breadId);
-    if (error) {
-      alert('삭제할 수 없습니다 (이미 손님이 예약한 내역이 있는 메뉴입니다).');
-    } else {
-      fetchAdminData();
-    }
-  };
-
-  const handleAdjustRemain = async (bread: any, delta: number) => {
-    const currentRemain = bread.remain_qty ?? 0;
-    const currentTotal = bread.total_qty ?? currentRemain;
-    const nextRemain = Math.max(0, currentRemain + delta);
-    const actualDiff = nextRemain - currentRemain;
-    const nextTotal = Math.max(0, currentTotal + actualDiff);
-
-    const { error } = await supabase
-      .from('breads')
-      .update({
-        remain_qty: nextRemain,
-        total_qty: nextTotal,
-      })
-      .eq('id', bread.id);
-
-    if (!error) fetchAdminData();
-  };
-
-  const handleQueueStatus = async (queueId: number, status: string) => {
-    const { error } = await supabase
-      .from('queues')
-      .update({ status })
-      .eq('id', queueId);
-    if (!error) fetchAdminData();
-  };
+  const totalPrice = breads.reduce(
+    (sum, b) => sum + (cart[b.id] || 0) * b.price,
+    0
+  );
 
   return (
-    <div className="min-h-screen bg-gray-100 p-4 max-w-4xl mx-auto font-sans text-gray-800">
-      <header className="bg-gray-900 text-white p-4 rounded-2xl shadow mb-6 flex justify-between items-center">
-        <div>
-          <h1 className="text-xl font-bold">매장 운영자 관리 페이지 (/admin)</h1>
-          <p className="text-xs text-gray-400 mt-0.5">
-            회차 오픈 전/중 빵 메뉴 수량과 1인 구매 제한을 설정하세요.
-          </p>
+    <div
+      onClick={unlockAudio}
+      className="min-h-screen bg-amber-50 p-4 max-w-md mx-auto font-sans text-gray-800 relative"
+    >
+      {oneTimeReceipt && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border-4 border-amber-500">
+            <div className="inline-block bg-amber-100 text-amber-800 text-xs font-extrabold px-3 py-1 rounded-full mb-2">
+              예약 완료 · 일회성 수령 코드
+            </div>
+            <div className="text-sm text-gray-500 mt-1">대기번호</div>
+            <div className="text-4xl font-extrabold text-amber-700 mb-3">
+              {oneTimeReceipt.queueNumber}번
+            </div>
+
+            <div className="bg-amber-50 border-2 border-dashed border-amber-500 rounded-xl py-3 px-4 my-3">
+              <span className="text-xs text-gray-600 block mb-1">
+                카운터 제시용 수령 확인 코드
+              </span>
+              <span className="text-3xl font-mono font-extrabold tracking-widest text-gray-900">
+                {oneTimeReceipt.pickupCode}
+              </span>
+            </div>
+
+            <p className="text-xs text-red-600 font-bold mb-4 leading-relaxed">
+              보안을 위해 창을 닫거나 다시 조회하면 코드가 다시 표시되지 않습니다.
+              <br />
+              지금 화면을 캡처하거나 번호를 기억해 주세요!
+            </p>
+            <button
+              onClick={() => setOneTimeReceipt(null)}
+              className="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold py-3 rounded-xl text-base shadow"
+            >
+              코드 확인 완료 (닫기)
+            </button>
+          </div>
         </div>
-        {session && (
-          <span
-            className={`px-3 py-1 rounded-full text-xs font-bold ${session.is_open ? 'bg-green-500 text-white' : 'bg-red-500 text-white'
-              }`}
-          >
-            {session.is_open ? '현재 영업중' : '영업 준비/종료'}
-          </span>
-        )}
+      )}
+
+      {showCallModal && myQueueInfo && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border-4 border-red-500 animate-bounce">
+            <div className="inline-block bg-red-100 text-red-600 text-xs font-extrabold px-3 py-1 rounded-full mb-2">
+              수령 호출 알림
+            </div>
+            <h2 className="text-2xl font-extrabold text-gray-900 my-3">
+              {myQueueInfo.queue_number}번 손님,
+              <br />
+              카운터로 와주세요!
+            </h2>
+            <p className="text-xs text-gray-500 mb-4">
+              예약 시 발급받으신 4자리 수령 확인 코드를 직원에게 말씀해 주세요.
+            </p>
+            <button
+              onClick={() => setShowCallModal(false)}
+              className="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 rounded-xl text-base shadow"
+            >
+              확인했습니다
+            </button>
+          </div>
+        </div>
+      )}
+
+      <header className="bg-amber-600 text-white p-4 rounded-2xl shadow mb-4">
+        <h1 className="text-xl font-bold">갓구운 베이커리 예약</h1>
+        <p className="text-xs text-amber-100 mt-0.5">
+          {session ? `${session.title} (${session.is_open ? '영업중' : '영업종료'})` : '오픈 준비중'}
+        </p>
       </header>
 
-      {/* 1. 회차 생성 및 1인 구매 수량 제한 설정 */}
-      <section className="bg-white p-5 rounded-2xl shadow mb-6">
-        <h2 className="font-bold text-base mb-3">1. 영업 회차 및 구매 수량 제한 관리</h2>
-
-        <div className="flex flex-wrap gap-2 items-center pb-4 border-b">
-          <input
-            type="text"
-            placeholder="새 회차 이름 (예: 오늘 오전 1차)"
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            className="border rounded-lg px-3 py-2 text-sm flex-1 min-w-[180px]"
-          />
-          <div className="flex items-center gap-1.5 bg-gray-50 border rounded-lg px-2.5 py-1.5">
-            <span className="text-xs font-bold text-gray-600">1인 최대:</span>
+      {/* 내 대기번호 조회 (영업중일 때만 표시) */}
+      {session && session.is_open && (
+        <section className="bg-white p-4 rounded-2xl shadow mb-4">
+          <h2 className="font-bold text-sm text-gray-600 mb-2">내 대기 순서 확인</h2>
+          <div className="flex gap-2 mb-3">
             <input
               type="number"
-              min={1}
-              max={50}
-              value={maxQtyLimit}
-              onChange={(e) => setMaxQtyLimit(Number(e.target.value))}
-              className="border rounded px-1.5 py-0.5 w-14 text-sm text-center font-bold bg-white"
+              placeholder="대기번호 입력"
+              value={lookupNum}
+              onChange={(e) => setLookupNum(e.target.value)}
+              className="border rounded-lg px-3 py-2 w-full text-sm"
             />
-            <span className="text-xs text-gray-600">개</span>
+            <button
+              onClick={() => {
+                unlockAudio();
+                setOneTimeReceipt(null);
+                prevStatusRef.current = null;
+                fetchData();
+              }}
+              className="bg-gray-800 text-white px-4 py-2 rounded-lg text-sm whitespace-nowrap"
+            >
+              조회
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleCreateSession}
-            className="bg-gray-800 hover:bg-black text-white px-4 py-2 rounded-lg text-sm font-bold"
-          >
-            새 회차 생성
-          </button>
+
+          {myQueueInfo ? (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-center">
+              <div className="text-sm text-gray-500">대기번호</div>
+              <div className="text-3xl font-extrabold text-amber-700 my-1">
+                {myQueueInfo.queue_number}번
+              </div>
+
+              <div className="text-[11px] text-gray-400 my-1">
+                * 수령 확인 코드는 예약 직후 1회만 안내됩니다
+              </div>
+
+              <div className="my-2">
+                {myQueueInfo.status === 'WAITING' && (
+                  <span className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-bold">
+                    대기중 (내 앞 대기: {aheadCount}팀)
+                  </span>
+                )}
+                {myQueueInfo.status === 'CALLED' && (
+                  <div className="space-y-1">
+                    <span className="bg-red-500 text-white px-3 py-1 rounded-full text-sm font-bold animate-pulse inline-block">
+                      호출됨! 카운터로 와주세요
+                    </span>
+                    <div>
+                      <button
+                        onClick={() => {
+                          triggerCallAlert();
+                          setShowCallModal(true);
+                        }}
+                        className="text-xs text-red-600 underline font-semibold mt-1"
+                      >
+                        호출 알림창 다시 보기
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {myQueueInfo.status === 'COMPLETED' && (
+                  <span className="bg-gray-200 text-gray-700 px-3 py-1 rounded-full text-sm font-bold">
+                    수령 완료
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-gray-600 mt-2">
+                예약 내역:{' '}
+                {myQueueInfo.reservations
+                  ?.map((r: any) => `${r.breads?.name} ${r.quantity}개`)
+                  .join(', ')}
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-gray-400 text-center">
+              예약 후 발급된 대기번호로 상태를 확인할 수 있습니다.
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* 오늘의 빵 목록 */}
+      <section className="bg-white p-4 rounded-2xl shadow mb-4">
+        <div className="flex justify-between items-center mb-3">
+          <h2 className="font-bold text-base">오늘의 빵 메뉴</h2>
+          <span className="text-xs text-amber-700 font-semibold bg-amber-100 px-2 py-0.5 rounded">
+            1인 최대 {maxTotalQty}개 ({totalSelectedQty}/{maxTotalQty})
+          </span>
         </div>
 
-        {session && (
-          <div className="mt-4 space-y-3">
-            <div className="flex flex-wrap justify-between items-center gap-2">
-              <div>
-                <span className="text-xs text-gray-500">현재 선택된 회차</span>
-                <div className="text-lg font-extrabold text-gray-900">{session.title}</div>
-              </div>
-              <button
-                type="button"
-                onClick={handleToggleOpen}
-                className={`px-5 py-2.5 rounded-xl font-bold text-sm text-white shadow ${session.is_open
-                    ? 'bg-red-600 hover:bg-red-700'
-                    : 'bg-green-600 hover:bg-green-700'
-                  }`}
-              >
-                {session.is_open ? '영업 마감하기' : '영업 시작(오픈)하기'}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
-              <div className="text-xs text-amber-900">
-                현재 적용 중인 1인 최대 구매 제한:{' '}
-                <strong className="text-sm font-extrabold">
-                  {session.max_qty_per_person ?? 4}개
-                </strong>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={editMaxQty}
-                  onFocus={() => setIsEditingQty(true)}
-                  onChange={(e) => {
-                    setIsEditingQty(true);
-                    setEditMaxQty(e.target.value);
-                  }}
-                  className="border rounded-lg px-2 py-1 w-16 text-sm text-center font-bold bg-white"
-                />
-                <span className="text-xs text-gray-600">개</span>
-                <button
-                  type="button"
-                  onClick={handleUpdateMaxQty}
-                  className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
-                >
-                  한도 저장
-                </button>
-              </div>
-            </div>
+        {!session || !session.is_open ? (
+          <div className="text-center py-8 text-gray-400">
+            현재 영업이 종료되었거나 빵 준비 중입니다.
           </div>
-        )}
-      </section>
-
-      {/* 2. 오늘의 빵 메뉴 및 재고 등록 */}
-      {session && (
-        <section className="bg-white p-5 rounded-2xl shadow mb-6">
-          <h2 className="font-bold text-base mb-3">2. 빵 메뉴 및 수량 설정</h2>
-
-          <div className="mb-3">
-            <div className="text-xs font-bold text-gray-500 mb-1.5">
-              빠른 메뉴 추가 (클릭 즉시 기본 수량으로 등록)
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {BREAD_PRESETS.map((preset) => {
-                const isAdded = breads.some((b) => b.name.trim() === preset.name);
-                return (
-                  <button
-                    key={preset.name}
-                    type="button"
-                    disabled={isAdded || isAddingBread}
-                    onClick={() =>
-                      addBreadItem(preset.name, preset.price, preset.defaultQty)
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${isAdded
-                        ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
-                        : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
-                      }`}
-                  >
-                    {isAdded
-                      ? `✓ ${preset.name} 등록됨`
-                      : `+ ${preset.name} (${preset.price.toLocaleString()}원 / ${preset.defaultQty}개)`}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="bg-gray-50 p-3 rounded-xl border mb-4 space-y-2">
-            <div className="flex flex-wrap gap-2">
-              <input
-                type="text"
-                placeholder="빵 이름 직접 입력"
-                value={breadName}
-                onChange={(e) => setBreadName(e.target.value)}
-                className="border rounded-lg px-3 py-2 text-sm flex-1 min-w-[140px] bg-white"
-              />
-              <input
-                type="number"
-                placeholder="가격 (원)"
-                value={breadPrice}
-                onChange={(e) => setBreadPrice(e.target.value)}
-                className="border rounded-lg px-3 py-2 text-sm w-28 bg-white"
-              />
-              <input
-                type="number"
-                placeholder="준비 수량"
-                value={breadQty}
-                onChange={(e) => setBreadQty(e.target.value)}
-                className="border rounded-lg px-3 py-2 text-sm w-24 bg-white"
-              />
-              <button
-                type="button"
-                disabled={isAddingBread}
-                onClick={handleAddBread}
-                className="bg-amber-600 hover:bg-amber-700 disabled:bg-gray-400 text-white px-4 py-2 rounded-lg text-sm font-bold"
-              >
-                {isAddingBread ? '추가 중...' : '빵 추가'}
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-gray-500">준비 수량 빠른 선택:</span>
-              {[10, 20, 30, 50].map((num) => (
-                <button
-                  key={num}
-                  type="button"
-                  onClick={() => setBreadQty(String(num))}
-                  className={`px-2 py-0.5 rounded border font-semibold ${breadQty === String(num)
-                      ? 'bg-gray-800 text-white border-gray-800'
-                      : 'bg-white text-gray-700 hover:bg-gray-100'
+        ) : (
+          <div className="space-y-3">
+            {breads.map((bread) => {
+              const isSoldOut = bread.remain_qty <= 0;
+              const selected = cart[bread.id] || 0;
+              return (
+                <div
+                  key={bread.id}
+                  className={`flex justify-between items-center p-3 border rounded-xl ${isSoldOut ? 'bg-gray-100 opacity-60' : 'bg-white'
                     }`}
                 >
-                  {num}개
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            {breads.map((b) => (
-              <div
-                key={b.id}
-                className="flex flex-wrap justify-between items-center gap-2 p-3 border rounded-xl bg-gray-50"
-              >
-                <div>
-                  <span className="font-bold">{b.name}</span>{' '}
-                  <span className="text-xs text-gray-500">
-                    ({b.price.toLocaleString()}원)
-                  </span>
-                  <div className="text-[11px] text-gray-400">
-                    총 준비: {b.total_qty}개
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-bold text-amber-700 mr-1">
-                    남은 수량: {b.remain_qty}개
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleAdjustRemain(b, -1)}
-                    className="w-7 h-7 bg-gray-200 hover:bg-gray-300 rounded font-bold text-xs"
-                  >
-                    -1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAdjustRemain(b, 1)}
-                    className="w-7 h-7 bg-gray-200 hover:bg-gray-300 rounded font-bold text-xs"
-                  >
-                    +1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAdjustRemain(b, 10)}
-                    className="px-2 h-7 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded font-bold text-xs"
-                  >
-                    +10
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAdjustRemain(b, 20)}
-                    className="px-2 h-7 bg-amber-500 hover:bg-amber-600 text-white rounded font-bold text-xs"
-                  >
-                    +20
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteBread(b.id, b.name)}
-                    className="text-xs text-red-600 hover:underline ml-1.5"
-                  >
-                    삭제
-                  </button>
-                </div>
-              </div>
-            ))}
-            {breads.length === 0 && (
-              <p className="text-xs text-gray-400 text-center py-4">
-                위의 빠른 메뉴 버튼을 누르거나 직접 입력해 오늘의 빵을 등록해 주세요.
-              </p>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* 3. 실시간 대기열 및 수령 코드 대조 (영업중일 때만 표시) */}
-      {session && session.is_open && (
-        <section className="bg-white p-5 rounded-2xl shadow mb-6">
-          <h2 className="font-bold text-base mb-3">
-            3. 실시간 대기열 관리 (총 {queues.length}팀)
-          </h2>
-          <div className="space-y-2">
-            {queues.map((q) => (
-              <div
-                key={q.id}
-                className={`flex flex-wrap justify-between items-center gap-2 p-3 border rounded-xl ${q.status === 'COMPLETED' ? 'bg-gray-100 opacity-60' : 'bg-white'
-                  }`}
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-lg font-extrabold">#{q.queue_number}번</span>
-                    {q.pickup_code && (
-                      <span className="text-xs px-2 py-0.5 rounded bg-gray-800 text-amber-300 font-mono font-bold">
-                        코드: {q.pickup_code}
-                      </span>
-                    )}
-                    <span className="text-xs px-2 py-0.5 rounded bg-gray-200 text-gray-700">
-                      {q.source === 'ONSITE' ? '현장' : '모바일'}
-                    </span>
-                    <span
-                      className={`text-xs px-2 py-0.5 rounded font-bold ${q.status === 'WAITING'
-                          ? 'bg-blue-100 text-blue-700'
-                          : q.status === 'CALLED'
-                            ? 'bg-red-100 text-red-700'
-                            : 'bg-gray-200 text-gray-600'
-                        }`}
-                    >
-                      {q.status === 'WAITING'
-                        ? '대기중'
-                        : q.status === 'CALLED'
-                          ? '호출됨'
-                          : '수령완료'}
-                    </span>
-                  </div>
-                  <div className="text-xs text-gray-600 mt-1">
-                    {q.reservations
-                      ?.map((r: any) => `${r.breads?.name} ${r.quantity}개`)
-                      .join(', ')}
-                  </div>
-                </div>
-
-                <div className="flex gap-1.5">
-                  {q.status === 'WAITING' && (
-                    <button
-                      type="button"
-                      onClick={() => handleQueueStatus(q.id, 'CALLED')}
-                      className="bg-red-500 hover:bg-red-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
-                    >
-                      호출
-                    </button>
-                  )}
-                  {q.status !== 'COMPLETED' && (
-                    <button
-                      type="button"
-                      onClick={() => handleQueueStatus(q.id, 'COMPLETED')}
-                      className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
-                    >
-                      수령완료
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* 4. 저장된 영업 종료 리포트 */}
-      <section className="bg-white p-5 rounded-2xl shadow">
-        <h2 className="font-bold text-base mb-3">
-          4. 저장된 영업 종료 리포트 ({closedReports.length}건)
-        </h2>
-
-        {closedReports.length === 0 ? (
-          <p className="text-xs text-gray-400 py-3">
-            아직 종료된 영업 리포트가 없습니다.
-          </p>
-        ) : (
-          <div className="flex flex-wrap gap-2 mb-4">
-            {closedReports.map((rep) => (
-              <button
-                key={rep.id}
-                type="button"
-                onClick={() => loadReportDetail(rep.id)}
-                className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${selectedReportId === rep.id
-                    ? 'bg-gray-900 text-white border-gray-900'
-                    : 'bg-gray-50 text-gray-700 hover:bg-gray-100 border-gray-200'
-                  }`}
-              >
-                #{rep.id} {rep.title} (총 {rep.last_queue_num}팀)
-              </button>
-            ))}
-          </div>
-        )}
-
-        {reportDetail && (
-          <div className="bg-gray-50 border rounded-2xl p-4 space-y-3">
-            <div className="flex justify-between items-center border-b pb-2">
-              <div>
-                <span className="text-xs text-gray-500">리포트 상세 내역</span>
-                <h3 className="font-extrabold text-base text-gray-900">
-                  {reportDetail.session.title}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedReportId(null);
-                  setReportDetail(null);
-                }}
-                className="text-xs text-gray-500 underline"
-              >
-                닫기
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="bg-white p-2.5 rounded-xl border">
-                <div className="text-[11px] text-gray-500">총 대기 발급</div>
-                <div className="text-base font-extrabold text-gray-800">
-                  {reportDetail.queues.length}팀
-                </div>
-              </div>
-              <div className="bg-white p-2.5 rounded-xl border">
-                <div className="text-[11px] text-gray-500">수령 완료</div>
-                <div className="text-base font-extrabold text-green-700">
-                  {reportDetail.completedCount}팀
-                </div>
-              </div>
-              <div className="bg-white p-2.5 rounded-xl border">
-                <div className="text-[11px] text-gray-500">완료 매출 합계</div>
-                <div className="text-base font-extrabold text-amber-700">
-                  {reportDetail.totalSales.toLocaleString()}원
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs font-bold text-gray-600 mb-1.5">품목별 판매 현황</div>
-              <div className="space-y-1">
-                {reportDetail.breads.map((b: any) => {
-                  const sold = (b.total_qty ?? 0) - (b.remain_qty ?? 0);
-                  return (
-                    <div
-                      key={b.id}
-                      className="flex justify-between text-xs bg-white px-3 py-2 rounded-lg border"
-                    >
-                      <span className="font-semibold">{b.name}</span>
-                      <span>
-                        판매 <strong>{sold}개</strong> / 준비 {b.total_qty}개 (잔여 {b.remain_qty}개)
+                  <div>
+                    <div className="font-bold flex items-center gap-2">
+                      {bread.name}
+                      {isSoldOut && (
+                        <span className="text-xs bg-red-600 text-white px-2 py-0.5 rounded">
+                          품절
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-gray-500">
+                      {bread.price.toLocaleString()}원 ·{' '}
+                      <span className="font-semibold text-amber-700">
+                        남은 수량: {bread.remain_qty}개
                       </span>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
+                  </div>
+
+                  {!isSoldOut && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => changeQty(bread.id, -1, bread.remain_qty)}
+                        className="w-7 h-7 rounded-full bg-gray-200 font-bold"
+                      >
+                        -
+                      </button>
+                      <span className="w-5 text-center font-bold">{selected}</span>
+                      <button
+                        onClick={() => changeQty(bread.id, 1, bread.remain_qty)}
+                        className="w-7 h-7 rounded-full bg-amber-500 text-white font-bold"
+                      >
+                        +
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
+
+      {/* 결제 영역 */}
+      {session?.is_open && (
+        <section className="bg-white p-4 rounded-2xl shadow">
+          <div className="flex justify-between text-sm mb-2">
+            <span className="text-gray-500">결제 수단</span>
+            <span className="font-semibold">매장 현장 결제 (결제 모듈 미구현)</span>
+          </div>
+          <div className="flex justify-between font-bold text-lg border-t pt-2 mb-3">
+            <span>예상 결제금액</span>
+            <span className="text-amber-700">{totalPrice.toLocaleString()}원</span>
+          </div>
+          <button
+            disabled={loading}
+            onClick={handleReserve}
+            className="w-full bg-amber-600 hover:bg-amber-700 disabled:bg-gray-400 text-white font-bold py-3 rounded-xl shadow"
+          >
+            {loading ? '대기번호 발급 중... 잠시만 기다려 주세요' : '빵 예약 및 대기번호 받기'}
+          </button>
+        </section>
+      )}
     </div>
   );
 }
