@@ -165,25 +165,76 @@ export default function AdminPage() {
         }
     };
 
+    // 영업 시작 / 마감 처리
     const handleToggleOpen = async () => {
         if (!session) return;
-        const nextState = !session.is_open;
-        const msg = nextState
-            ? '영업을 시작(오픈)하시겠습니까?'
-            : '영업을 종료(마감)하고 리포트를 저장하시겠습니까?';
-        if (!confirm(msg)) return;
 
-        const { error } = await supabase
-            .from('sessions')
-            .update({ is_open: nextState })
-            .eq('id', session.id);
+        // 1. 현재 영업중 -> 영업 마감 처리
+        if (session.is_open) {
+            if (!confirm('영업을 종료(마감)하고 리포트를 저장하시겠습니까?')) return;
 
-        if (error) alert('상태 변경 실패: ' + error.message);
-        else {
-            await fetchAdminData();
-            if (!nextState) {
+            const { error } = await supabase
+                .from('sessions')
+                .update({ is_open: false })
+                .eq('id', session.id);
+
+            if (error) alert('마감 처리 실패: ' + error.message);
+            else {
+                await fetchAdminData();
                 loadReportDetail(session.id);
             }
+            return;
+        }
+
+        // 2. 현재 마감 상태 -> 새 회차로 영업 시작
+        // 이미 이전 영업에서 대기번호가 발급된 적이 있다면, 대기열을 초기화하기 위해 새 세션을 자동 생성하여 오픈
+        if (session.last_queue_num > 0) {
+            const nextTitle = prompt(
+                '이전 영업의 대기 기록과 분리하기 위해 새 회차로 시작합니다.\n새 회차 이름을 입력해 주세요:',
+                `${session.title} (재오픈)`
+            );
+            if (!nextTitle || !nextTitle.trim()) return;
+
+            const { data: createdSess, error: createErr } = await supabase
+                .from('sessions')
+                .insert({
+                    title: nextTitle.trim(),
+                    is_open: true,
+                    last_queue_num: 0,
+                    max_qty_per_person: session.max_qty_per_person ?? 4,
+                })
+                .select()
+                .single();
+
+            if (createErr || !createdSess) {
+                return alert('새 회차 시작 실패: ' + createErr?.message);
+            }
+
+            // 기존 회차의 빵 메뉴 구성을 새 회차로 자동 복사 (잔여 수량은 총 준비 수량으로 리셋)
+            if (breads.length > 0) {
+                const copiedBreads = breads.map((b) => ({
+                    session_id: createdSess.id,
+                    name: b.name,
+                    price: b.price,
+                    total_qty: b.total_qty ?? b.remain_qty ?? 30,
+                    remain_qty: b.total_qty ?? b.remain_qty ?? 30,
+                }));
+                await supabase.from('breads').insert(copiedBreads);
+            }
+
+            alert(`새 회차 [${nextTitle.trim()}] 영업이 시작되었습니다! (대기번호 1번부터 새로 시작)`);
+            await fetchAdminData();
+        } else {
+            // 한 번도 대기번호가 발급되지 않은 준비 상태 회차라면 그대로 오픈
+            if (!confirm('영업을 시작(오픈)하시겠습니까?')) return;
+
+            const { error } = await supabase
+                .from('sessions')
+                .update({ is_open: true })
+                .eq('id', session.id);
+
+            if (error) alert('영업 시작 실패: ' + error.message);
+            else await fetchAdminData();
         }
     };
 
