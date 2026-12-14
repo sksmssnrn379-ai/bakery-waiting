@@ -1,69 +1,269 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+import { useEffect, useState } from 'react';
+import { supabase } from '@/lib/supabase';
+
+export default function CustomerPage() {
+  const [session, setSession] = useState<any>(null);
+  const [breads, setBreads] = useState<any[]>([]);
+  const [cart, setCart] = useState<{ [id: number]: number }>({});
+  const [myQueueNum, setMyQueueNum] = useState<number | null>(null);
+  const [lookupNum, setLookupNum] = useState('');
+  const [myQueueInfo, setMyQueueInfo] = useState<any>(null);
+  const [aheadCount, setAheadCount] = useState<number>(0);
+  const [loading, setLoading] = useState(false);
+
+  const fetchData = async () => {
+    const { data: sess } = await supabase
+      .from('sessions')
+      .select('*')
+      .order('id', { ascending: false })
+      .limit(1)
+      .single();
+
+    setSession(sess);
+
+    if (sess) {
+      const { data: breadList } = await supabase
+        .from('breads')
+        .select('*')
+        .eq('session_id', sess.id)
+        .order('id', { ascending: true });
+      setBreads(breadList || []);
+
+      const targetNum = myQueueNum || (lookupNum ? Number(lookupNum) : null);
+      if (targetNum) {
+        const { data: qData } = await supabase
+          .from('queues')
+          .select('*, reservations(quantity, breads(name))')
+          .eq('session_id', sess.id)
+          .eq('queue_number', targetNum)
+          .single();
+
+        setMyQueueInfo(qData || null);
+
+        if (qData && qData.status === 'WAITING') {
+          const { count } = await supabase
+            .from('queues')
+            .select('*', { count: 'exact', head: true })
+            .eq('session_id', sess.id)
+            .eq('status', 'WAITING')
+            .lt('queue_number', targetNum);
+          setAheadCount(count || 0);
+        } else {
+          setAheadCount(0);
+        }
+      }
+    }
+  };
+
+  useEffect(() => {
+    const saved = localStorage.getItem('myQueueNum');
+    if (saved) {
+      setMyQueueNum(Number(saved));
+      setLookupNum(saved);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchData();
+    const timer = setInterval(fetchData, 3000);
+    return () => clearInterval(timer);
+  }, [myQueueNum, lookupNum]);
+
+  const changeQty = (breadId: number, delta: number, maxQty: number) => {
+    setCart((prev) => {
+      const next = (prev[breadId] || 0) + delta;
+      if (next <= 0) {
+        const copy = { ...prev };
+        delete copy[breadId];
+        return copy;
+      }
+      if (next > maxQty) return prev;
+      return { ...prev, [breadId]: next };
+    });
+  };
+
+  const handleReserve = async () => {
+    if (!session || !session.is_open) return alert('현재 영업 중이 아닙니다.');
+    const items = Object.entries(cart).map(([breadId, quantity]) => ({
+      bread_id: Number(breadId),
+      quantity,
+    }));
+    if (items.length === 0) return alert('예약할 빵을 선택해 주세요.');
+
+    setLoading(true);
+    const { data, error } = await supabase.rpc('create_reservation', {
+      p_session_id: session.id,
+      p_source: 'MOBILE',
+      p_items: items,
+    });
+    setLoading(false);
+
+    if (error) {
+      alert('예약 실패: ' + error.message);
+    } else {
+      alert(`예약 완료! 대기번호는 [${data}번] 입니다.`);
+      setCart({});
+      setMyQueueNum(data);
+      setLookupNum(String(data));
+      localStorage.setItem('myQueueNum', String(data));
+      fetchData();
+    }
+  };
+
+  const totalPrice = breads.reduce(
+    (sum, b) => sum + (cart[b.id] || 0) * b.price,
+    0
+  );
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <div className="min-h-screen bg-amber-50 p-4 max-w-md mx-auto font-sans text-gray-800">
+      <header className="bg-amber-600 text-white p-4 rounded-2xl shadow mb-4">
+        <h1 className="text-xl font-bold">갓구운 베이커리 예약</h1>
+        <p className="text-xs text-amber-100 mt-0.5">
+          {session ? `${session.title} (${session.is_open ? '영업중' : '영업종료'})` : '오픈 준비중'}
+        </p>
+      </header>
+
+      {/* 내 대기번호 조회 */}
+      <section className="bg-white p-4 rounded-2xl shadow mb-4">
+        <h2 className="font-bold text-sm text-gray-600 mb-2">내 대기 순서 확인</h2>
+        <div className="flex gap-2 mb-3">
+          <input
+            type="number"
+            placeholder="대기번호 입력"
+            value={lookupNum}
+            onChange={(e) => setLookupNum(e.target.value)}
+            className="border rounded-lg px-3 py-2 w-full text-sm"
+          />
+          <button
+            onClick={() => {
+              setMyQueueNum(Number(lookupNum));
+              fetchData();
+            }}
+            className="bg-gray-800 text-white px-4 py-2 rounded-lg text-sm whitespace-nowrap"
+          >
+            조회
+          </button>
+        </div>
+
+        {myQueueInfo ? (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-center">
+            <div className="text-sm text-gray-500">대기번호</div>
+            <div className="text-3xl font-extrabold text-amber-700 my-1">
+              {myQueueInfo.queue_number}번
+            </div>
+            <div className="my-2">
+              {myQueueInfo.status === 'WAITING' && (
+                <span className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-bold">
+                  대기중 (내 앞 대기: {aheadCount}팀)
+                </span>
+              )}
+              {myQueueInfo.status === 'CALLED' && (
+                <span className="bg-red-500 text-white px-3 py-1 rounded-full text-sm font-bold animate-pulse">
+                  호출됨! 카운터로 와주세요
+                </span>
+              )}
+              {myQueueInfo.status === 'COMPLETED' && (
+                <span className="bg-gray-200 text-gray-700 px-3 py-1 rounded-full text-sm font-bold">
+                  수령 완료
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-gray-600 mt-2">
+              예약 내역:{' '}
+              {myQueueInfo.reservations
+                ?.map((r: any) => `${r.breads?.name} ${r.quantity}개`)
+                .join(', ')}
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-gray-400 text-center">
+            예약 후 발급된 대기번호로 상태를 확인할 수 있습니다.
           </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+        )}
+      </section>
+
+      {/* 오늘의 빵 목록 및 남은 수량 / 품절 */}
+      <section className="bg-white p-4 rounded-2xl shadow mb-4">
+        <h2 className="font-bold text-base mb-3">오늘의 빵 메뉴</h2>
+        {!session || !session.is_open ? (
+          <div className="text-center py-8 text-gray-400">
+            현재 영업이 종료되었거나 빵 준비 중입니다.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {breads.map((bread) => {
+              const isSoldOut = bread.remain_qty <= 0;
+              const selected = cart[bread.id] || 0;
+              return (
+                <div
+                  key={bread.id}
+                  className={`flex justify-between items-center p-3 border rounded-xl ${isSoldOut ? 'bg-gray-100 opacity-60' : 'bg-white'
+                    }`}
+                >
+                  <div>
+                    <div className="font-bold flex items-center gap-2">
+                      {bread.name}
+                      {isSoldOut && (
+                        <span className="text-xs bg-red-600 text-white px-2 py-0.5 rounded">
+                          품절
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-gray-500">
+                      {bread.price.toLocaleString()}원 ·{' '}
+                      <span className="font-semibold text-amber-700">
+                        남은 수량: {bread.remain_qty}개
+                      </span>
+                    </div>
+                  </div>
+
+                  {!isSoldOut && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => changeQty(bread.id, -1, bread.remain_qty)}
+                        className="w-7 h-7 rounded-full bg-gray-200 font-bold"
+                      >
+                        -
+                      </button>
+                      <span className="w-5 text-center font-bold">{selected}</span>
+                      <button
+                        onClick={() => changeQty(bread.id, 1, bread.remain_qty)}
+                        className="w-7 h-7 rounded-full bg-amber-500 text-white font-bold"
+                      >
+                        +
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 결제 영역 (UI만 존재, 미구현) */}
+      {session?.is_open && (
+        <section className="bg-white p-4 rounded-2xl shadow">
+          <div className="flex justify-between text-sm mb-2">
+            <span className="text-gray-500">결제 수단</span>
+            <span className="font-semibold">매장 현장 결제 (결제 모듈 미구현)</span>
+          </div>
+          <div className="flex justify-between font-bold text-lg border-t pt-2 mb-3">
+            <span>예상 결제금액</span>
+            <span className="text-amber-700">{totalPrice.toLocaleString()}원</span>
+          </div>
+          <button
+            disabled={loading}
+            onClick={handleReserve}
+            className="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold py-3 rounded-xl shadow"
           >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+            {loading ? '예약 처리중...' : '빵 예약 및 대기번호 받기'}
+          </button>
+        </section>
+      )}
     </div>
   );
 }
