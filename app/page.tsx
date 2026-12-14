@@ -3,6 +3,9 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 
+// 피크타임 1인 1회 최대 예약 가능 수량 (필요시 숫자 변경)
+const MAX_TOTAL_QTY = 4;
+
 export default function CustomerPage() {
   const [session, setSession] = useState<any>(null);
   const [breads, setBreads] = useState<any[]>([]);
@@ -16,7 +19,7 @@ export default function CustomerPage() {
   const fetchData = async () => {
     const { data: sess } = await supabase
       .from('sessions')
-      .select('*')
+      .select('id, title, is_open')
       .order('id', { ascending: false })
       .limit(1)
       .single();
@@ -24,18 +27,22 @@ export default function CustomerPage() {
     setSession(sess);
 
     if (sess) {
-      const { data: breadList } = await supabase
-        .from('breads')
-        .select('*')
-        .eq('session_id', sess.id)
-        .order('id', { ascending: true });
-      setBreads(breadList || []);
+      // 영업 중일 때만 빵 목록 조회 (영업 종료 시 불필요한 쿼리 생략)
+      if (sess.is_open) {
+        const { data: breadList } = await supabase
+          .from('breads')
+          .select('id, name, price, remain_qty')
+          .eq('session_id', sess.id)
+          .order('id', { ascending: true });
+        setBreads(breadList || []);
+      }
 
+      // 대기번호를 조회하려는 손님만 대기열 테이블 쿼리 실행 (DB 부하 감소)
       const targetNum = myQueueNum || (lookupNum ? Number(lookupNum) : null);
       if (targetNum) {
         const { data: qData } = await supabase
           .from('queues')
-          .select('*, reservations(quantity, breads(name))')
+          .select('queue_number, status, reservations(quantity, breads(name))')
           .eq('session_id', sess.id)
           .eq('queue_number', targetNum)
           .single();
@@ -45,7 +52,7 @@ export default function CustomerPage() {
         if (qData && qData.status === 'WAITING') {
           const { count } = await supabase
             .from('queues')
-            .select('*', { count: 'exact', head: true })
+            .select('id', { count: 'exact', head: true })
             .eq('session_id', sess.id)
             .eq('status', 'WAITING')
             .lt('queue_number', targetNum);
@@ -65,13 +72,20 @@ export default function CustomerPage() {
     }
   }, []);
 
+  // 피크타임 DB 부하 완화를 위해 5초 주기로 갱신
   useEffect(() => {
     fetchData();
-    const timer = setInterval(fetchData, 3000);
+    const timer = setInterval(fetchData, 5000);
     return () => clearInterval(timer);
   }, [myQueueNum, lookupNum]);
 
+  const totalSelectedQty = Object.values(cart).reduce((sum, q) => sum + q, 0);
+
   const changeQty = (breadId: number, delta: number, maxQty: number) => {
+    if (delta > 0 && totalSelectedQty >= MAX_TOTAL_QTY) {
+      return alert(`피크타임 원활한 운영을 위해 1회 최대 ${MAX_TOTAL_QTY}개까지만 예약할 수 있습니다.`);
+    }
+
     setCart((prev) => {
       const next = (prev[breadId] || 0) + delta;
       if (next <= 0) {
@@ -85,6 +99,7 @@ export default function CustomerPage() {
   };
 
   const handleReserve = async () => {
+    if (loading) return;
     if (!session || !session.is_open) return alert('현재 영업 중이 아닙니다.');
 
     // 30초 중복 예약 방지 쿨타임 체크
@@ -110,6 +125,7 @@ export default function CustomerPage() {
 
     if (error) {
       alert('예약 실패: ' + error.message);
+      fetchData(); // 품절 반영을 위해 즉시 재고 새로고침
     } else {
       localStorage.setItem('lastReserveTime', String(Date.now()));
       alert(`예약 완료! 대기번호는 [${data}번] 입니다.`);
@@ -196,7 +212,13 @@ export default function CustomerPage() {
 
       {/* 오늘의 빵 목록 및 남은 수량 / 품절 */}
       <section className="bg-white p-4 rounded-2xl shadow mb-4">
-        <h2 className="font-bold text-base mb-3">오늘의 빵 메뉴</h2>
+        <div className="flex justify-between items-center mb-3">
+          <h2 className="font-bold text-base">오늘의 빵 메뉴</h2>
+          <span className="text-xs text-amber-700 font-semibold bg-amber-100 px-2 py-0.5 rounded">
+            1인 최대 {MAX_TOTAL_QTY}개 ({totalSelectedQty}/{MAX_TOTAL_QTY})
+          </span>
+        </div>
+
         {!session || !session.is_open ? (
           <div className="text-center py-8 text-gray-400">
             현재 영업이 종료되었거나 빵 준비 중입니다.
@@ -267,9 +289,9 @@ export default function CustomerPage() {
           <button
             disabled={loading}
             onClick={handleReserve}
-            className="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold py-3 rounded-xl shadow"
+            className="w-full bg-amber-600 hover:bg-amber-700 disabled:bg-gray-400 text-white font-bold py-3 rounded-xl shadow"
           >
-            {loading ? '예약 처리중...' : '빵 예약 및 대기번호 받기'}
+            {loading ? '대기번호 발급 중... 잠시만 기다려 주세요' : '빵 예약 및 대기번호 받기'}
           </button>
         </section>
       )}
