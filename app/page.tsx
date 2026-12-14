@@ -86,6 +86,14 @@ export default function CustomerPage() {
 
   const handleReserve = async () => {
     if (!session || !session.is_open) return alert('현재 영업 중이 아닙니다.');
+
+    // 30초 중복 예약 방지 쿨타임 체크
+    const lastReserveTime = Number(localStorage.getItem('lastReserveTime') || 0);
+    const remainSec = Math.ceil((30000 - (Date.now() - lastReserveTime)) / 1000);
+    if (remainSec > 0) {
+      return alert(`중복 예약을 방지하기 위해 ${remainSec}초 후에 다시 시도해 주세요.`);
+    }
+
     const items = Object.entries(cart).map(([breadId, quantity]) => ({
       bread_id: Number(breadId),
       quantity,
@@ -103,6 +111,7 @@ export default function CustomerPage() {
     if (error) {
       alert('예약 실패: ' + error.message);
     } else {
+      localStorage.setItem('lastReserveTime', String(Date.now()));
       alert(`예약 완료! 대기번호는 [${data}번] 입니다.`);
       setCart({});
       setMyQueueNum(data);
