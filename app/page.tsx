@@ -3,8 +3,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 
-const MAX_TOTAL_QTY = 4;
-
 export default function CustomerPage() {
   const [session, setSession] = useState<any>(null);
   const [breads, setBreads] = useState<any[]>([]);
@@ -15,16 +13,19 @@ export default function CustomerPage() {
   const [aheadCount, setAheadCount] = useState<number>(0);
   const [loading, setLoading] = useState(false);
 
-  // 예약 직후 단 1회만 노출되는 일회성 수령 코드 (localStorage에 저장하지 않음)
+  // 예약 직후 단 1회만 노출되는 일회성 수령 코드
   const [oneTimeReceipt, setOneTimeReceipt] = useState<{
     queueNumber: number;
     pickupCode: string;
   } | null>(null);
 
-  // 호출 팝업 알림 상태 및 이전 상태 추적용 ref
+  // 호출 팝업 알림 상태 및 이전 상태 추적
   const [showCallModal, setShowCallModal] = useState(false);
   const prevStatusRef = useRef<string | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+
+  // 운영자가 설정한 1인 최대 구매 개수 (기본 4개)
+  const maxTotalQty = session?.max_qty_per_person ?? 4;
 
   const unlockAudio = () => {
     try {
@@ -70,14 +71,14 @@ export default function CustomerPage() {
       playTone(659.25, 0, 0.25);
       playTone(880.0, 0.22, 0.45);
     } catch {
-      // 브라우저 자동재생 정책 차단 시 팝업과 진동으로 대체
+      // 자동재생 정책 차단 시 팝업/진동으로 대체
     }
   };
 
   const fetchData = async () => {
     const { data: sess } = await supabase
       .from('sessions')
-      .select('id, title, is_open')
+      .select('id, title, is_open, max_qty_per_person')
       .order('id', { ascending: false })
       .limit(1)
       .single();
@@ -96,7 +97,6 @@ export default function CustomerPage() {
 
       const targetNum = lookupNum ? Number(lookupNum) : myQueueNum;
       if (targetNum) {
-        // pickup_code는 조회 쿼리에서 완전히 제외
         const { data: qData } = await supabase
           .from('queues')
           .select('queue_number, status, reservations(quantity, breads(name))')
@@ -133,7 +133,6 @@ export default function CustomerPage() {
   };
 
   useEffect(() => {
-    // 대기번호만 복원하고 수령 코드는 저장·복원하지 않음
     const savedNum = localStorage.getItem('myQueueNum');
     if (savedNum) {
       setMyQueueNum(Number(savedNum));
@@ -151,8 +150,8 @@ export default function CustomerPage() {
 
   const changeQty = (breadId: number, delta: number, maxQty: number) => {
     unlockAudio();
-    if (delta > 0 && totalSelectedQty >= MAX_TOTAL_QTY) {
-      return alert(`피크타임 원활한 운영을 위해 1회 최대 ${MAX_TOTAL_QTY}개까지만 예약할 수 있습니다.`);
+    if (delta > 0 && totalSelectedQty >= maxTotalQty) {
+      return alert(`피크타임 원활한 운영을 위해 1회 최대 ${maxTotalQty}개까지만 예약할 수 있습니다.`);
     }
 
     setCart((prev) => {
@@ -207,7 +206,6 @@ export default function CustomerPage() {
       setMyQueueNum(issuedNum);
       setLookupNum(String(issuedNum));
 
-      // 예약 직후 화면에서만 1회 표시되도록 설정
       setOneTimeReceipt({
         queueNumber: issuedNum,
         pickupCode: issuedCode,
@@ -266,7 +264,7 @@ export default function CustomerPage() {
         </div>
       )}
 
-      {/* 호출 시 전체화면 팝업 알림 모달 (코드 미노출) */}
+      {/* 호출 시 전체화면 팝업 알림 모달 */}
       {showCallModal && myQueueInfo && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border-4 border-red-500 animate-bounce">
@@ -298,7 +296,7 @@ export default function CustomerPage() {
         </p>
       </header>
 
-      {/* 내 대기번호 조회 (조회 시에는 수령 코드 절대 미노출) */}
+      {/* 내 대기번호 조회 */}
       <section className="bg-white p-4 rounded-2xl shadow mb-4">
         <h2 className="font-bold text-sm text-gray-600 mb-2">내 대기 순서 확인</h2>
         <div className="flex gap-2 mb-3">
@@ -382,7 +380,7 @@ export default function CustomerPage() {
         <div className="flex justify-between items-center mb-3">
           <h2 className="font-bold text-base">오늘의 빵 메뉴</h2>
           <span className="text-xs text-amber-700 font-semibold bg-amber-100 px-2 py-0.5 rounded">
-            1인 최대 {MAX_TOTAL_QTY}개 ({totalSelectedQty}/{MAX_TOTAL_QTY})
+            1인 최대 {maxTotalQty}개 ({totalSelectedQty}/{maxTotalQty})
           </span>
         </div>
 
