@@ -3,6 +3,15 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 
+// 자주 등록하는 대표 빵 메뉴 프리셋 (원하는 메뉴와 가격으로 자유롭게 수정 가능)
+const BREAD_PRESETS = [
+    { name: '소금빵', price: 3000, defaultQty: 30 },
+    { name: '튀김소보로', price: 2500, defaultQty: 40 },
+    { name: '판타롱부추빵', price: 2800, defaultQty: 30 },
+    { name: '명란바게트', price: 4500, defaultQty: 20 },
+    { name: '크림치즈식빵', price: 5500, defaultQty: 15 },
+];
+
 export default function AdminPage() {
     const [session, setSession] = useState<any>(null);
     const [breads, setBreads] = useState<any[]>([]);
@@ -17,17 +26,17 @@ export default function AdminPage() {
     const [newTitle, setNewTitle] = useState('');
     const [maxQtyLimit, setMaxQtyLimit] = useState<number>(4);
 
-    // 현재 회차의 구매 한도 수정용 입력 상태 (사용자가 입력 중일 때 덮어쓰지 않도록 분리)
+    // 현재 회차의 구매 한도 수정용 입력 상태
     const [editMaxQty, setEditMaxQty] = useState<string>('4');
     const [isEditingQty, setIsEditingQty] = useState(false);
 
     // 새 빵 메뉴 추가용 입력 상태
     const [breadName, setBreadName] = useState('');
     const [breadPrice, setBreadPrice] = useState('');
-    const [breadQty, setBreadQty] = useState('');
+    const [breadQty, setBreadQty] = useState('30');
+    const [isAddingBread, setIsAddingBread] = useState(false);
 
     const fetchAdminData = async () => {
-        // 1. 가장 최근 회차 조회 (id 내림차순 고정)
         const { data: sess } = await supabase
             .from('sessions')
             .select('*')
@@ -57,7 +66,6 @@ export default function AdminPage() {
             setQueues(queueList || []);
         }
 
-        // 2. 저장된 영업 종료 리포트 목록 조회 (정렬 순서 고정: 최신 종료순)
         const { data: pastSessions } = await supabase
             .from('sessions')
             .select('id, title, is_open, last_queue_num, max_qty_per_person, created_at')
@@ -68,7 +76,6 @@ export default function AdminPage() {
         setClosedReports(pastSessions || []);
     };
 
-    // 특정 종료 회차의 리포트 상세 내역 조회
     const loadReportDetail = async (targetSessionId: number) => {
         setSelectedReportId(targetSessionId);
 
@@ -112,7 +119,6 @@ export default function AdminPage() {
         }
     };
 
-    // 타이머 중복 생성을 막기 위해 마운트 시 1회만 인터벌 등록
     useEffect(() => {
         fetchAdminData();
         const timer = setInterval(() => {
@@ -185,26 +191,55 @@ export default function AdminPage() {
         }
     };
 
-    // 4. 빵 메뉴 추가
-    const handleAddBread = async () => {
+    // 4. 빵 메뉴 추가 (직접 입력 및 프리셋 공용, 중복 및 연타 방지)
+    const addBreadItem = async (name: string, price: number, qty: number) => {
+        if (isAddingBread) return;
         if (!session) return alert('먼저 회차를 생성해 주세요.');
+
+        const cleanName = name.trim();
+        if (!cleanName || price < 0 || qty <= 0) {
+            return alert('빵 이름, 가격, 수량을 올바르게 입력해 주세요.');
+        }
+
+        const alreadyExists = breads.some((b) => b.name.trim() === cleanName);
+        if (alreadyExists) {
+            return alert(`'${cleanName}' 메뉴는 이미 등록되어 있습니다. 아래 목록에서 수량을 조절해 주세요.`);
+        }
+
+        setIsAddingBread(true);
+        const { error } = await supabase.from('breads').insert({
+            session_id: session.id,
+            name: cleanName,
+            price,
+            total_qty: qty,
+            remain_qty: qty,
+        });
+        setIsAddingBread(false);
+
+        if (error) {
+            alert('빵 등록 실패: ' + error.message);
+        } else {
+            setBreadName('');
+            setBreadPrice('');
+            setBreadQty('30');
+            await fetchAdminData();
+        }
+    };
+
+    const handleAddBread = () => {
         if (!breadName.trim() || !breadPrice || !breadQty) {
             return alert('빵 이름, 가격, 수량을 모두 입력해 주세요.');
         }
+        addBreadItem(breadName, Number(breadPrice), Number(breadQty));
+    };
 
-        const { error } = await supabase.from('breads').insert({
-            session_id: session.id,
-            name: breadName.trim(),
-            price: Number(breadPrice),
-            total_qty: Number(breadQty),
-            remain_qty: Number(breadQty),
-        });
-
-        if (error) alert('빵 등록 실패: ' + error.message);
-        else {
-            setBreadName('');
-            setBreadPrice('');
-            setBreadQty('');
+    // 4-1. 잘못 등록한 빵 메뉴 삭제 (예약 내역이 없을 때만 가능)
+    const handleDeleteBread = async (breadId: number, name: string) => {
+        if (!confirm(`'${name}' 메뉴를 삭제하시겠습니까?`)) return;
+        const { error } = await supabase.from('breads').delete().eq('id', breadId);
+        if (error) {
+            alert('삭제할 수 없습니다 (이미 손님이 예약한 내역이 있는 메뉴입니다).');
+        } else {
             fetchAdminData();
         }
     };
@@ -272,6 +307,7 @@ export default function AdminPage() {
                         <span className="text-xs text-gray-600">개</span>
                     </div>
                     <button
+                        type="button"
                         onClick={handleCreateSession}
                         className="bg-gray-800 hover:bg-black text-white px-4 py-2 rounded-lg text-sm font-bold"
                     >
@@ -287,6 +323,7 @@ export default function AdminPage() {
                                 <div className="text-lg font-extrabold text-gray-900">{session.title}</div>
                             </div>
                             <button
+                                type="button"
                                 onClick={handleToggleOpen}
                                 className={`px-5 py-2.5 rounded-xl font-bold text-sm text-white shadow ${session.is_open
                                         ? 'bg-red-600 hover:bg-red-700'
@@ -319,6 +356,7 @@ export default function AdminPage() {
                                 />
                                 <span className="text-xs text-gray-600">개</span>
                                 <button
+                                    type="button"
                                     onClick={handleUpdateMaxQty}
                                     className="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
                                 >
@@ -330,69 +368,139 @@ export default function AdminPage() {
                 )}
             </section>
 
-            {/* 2. 오늘의 빵 메뉴 및 재고 등록 */}
+            {/* 2. 오늘의 빵 메뉴 및 재고 등록 (원클릭 프리셋 + 빠른 수량 버튼) */}
             {session && (
                 <section className="bg-white p-5 rounded-2xl shadow mb-6">
                     <h2 className="font-bold text-base mb-3">2. 빵 메뉴 및 수량 설정</h2>
-                    <div className="flex flex-wrap gap-2 mb-4">
-                        <input
-                            type="text"
-                            placeholder="빵 이름 (예: 튀김소보로)"
-                            value={breadName}
-                            onChange={(e) => setBreadName(e.target.value)}
-                            className="border rounded-lg px-3 py-2 text-sm flex-1 min-w-[140px]"
-                        />
-                        <input
-                            type="number"
-                            placeholder="가격 (원)"
-                            value={breadPrice}
-                            onChange={(e) => setBreadPrice(e.target.value)}
-                            className="border rounded-lg px-3 py-2 text-sm w-28"
-                        />
-                        <input
-                            type="number"
-                            placeholder="준비 수량"
-                            value={breadQty}
-                            onChange={(e) => setBreadQty(e.target.value)}
-                            className="border rounded-lg px-3 py-2 text-sm w-24"
-                        />
-                        <button
-                            onClick={handleAddBread}
-                            className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-lg text-sm font-bold"
-                        >
-                            빵 추가
-                        </button>
+
+                    {/* 원클릭 자주 쓰는 메뉴 프리셋 */}
+                    <div className="mb-3">
+                        <div className="text-xs font-bold text-gray-500 mb-1.5">
+                            빠른 메뉴 추가 (클릭 즉시 기본 수량으로 등록)
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                            {BREAD_PRESETS.map((preset) => {
+                                const isAdded = breads.some((b) => b.name.trim() === preset.name);
+                                return (
+                                    <button
+                                        key={preset.name}
+                                        type="button"
+                                        disabled={isAdded || isAddingBread}
+                                        onClick={() =>
+                                            addBreadItem(preset.name, preset.price, preset.defaultQty)
+                                        }
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${isAdded
+                                                ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                                                : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                                            }`}
+                                    >
+                                        {isAdded
+                                            ? `✓ ${preset.name} 등록됨`
+                                            : `+ ${preset.name} (${preset.price.toLocaleString()}원 / ${preset.defaultQty}개)`}
+                                    </button>
+                                );
+                            })}
+                        </div>
                     </div>
 
+                    {/* 직접 입력 및 빠른 수량 선택 */}
+                    <div className="bg-gray-50 p-3 rounded-xl border mb-4 space-y-2">
+                        <div className="flex flex-wrap gap-2">
+                            <input
+                                type="text"
+                                placeholder="빵 이름 직접 입력"
+                                value={breadName}
+                                onChange={(e) => setBreadName(e.target.value)}
+                                className="border rounded-lg px-3 py-2 text-sm flex-1 min-w-[140px] bg-white"
+                            />
+                            <input
+                                type="number"
+                                placeholder="가격 (원)"
+                                value={breadPrice}
+                                onChange={(e) => setBreadPrice(e.target.value)}
+                                className="border rounded-lg px-3 py-2 text-sm w-28 bg-white"
+                            />
+                            <input
+                                type="number"
+                                placeholder="준비 수량"
+                                value={breadQty}
+                                onChange={(e) => setBreadQty(e.target.value)}
+                                className="border rounded-lg px-3 py-2 text-sm w-24 bg-white"
+                            />
+                            <button
+                                type="button"
+                                disabled={isAddingBread}
+                                onClick={handleAddBread}
+                                className="bg-amber-600 hover:bg-amber-700 disabled:bg-gray-400 text-white px-4 py-2 rounded-lg text-sm font-bold"
+                            >
+                                {isAddingBread ? '추가 중...' : '빵 추가'}
+                            </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 text-xs">
+                            <span className="text-gray-500">준비 수량 빠른 선택:</span>
+                            {[10, 20, 30, 50].map((num) => (
+                                <button
+                                    key={num}
+                                    type="button"
+                                    onClick={() => setBreadQty(String(num))}
+                                    className={`px-2 py-0.5 rounded border font-semibold ${breadQty === String(num)
+                                            ? 'bg-gray-800 text-white border-gray-800'
+                                            : 'bg-white text-gray-700 hover:bg-gray-100'
+                                        }`}
+                                >
+                                    {num}개
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* 등록된 빵 목록 */}
                     <div className="space-y-2">
                         {breads.map((b) => (
                             <div
                                 key={b.id}
-                                className="flex justify-between items-center p-3 border rounded-xl bg-gray-50"
+                                className="flex flex-wrap justify-between items-center gap-2 p-3 border rounded-xl bg-gray-50"
                             >
                                 <div>
                                     <span className="font-bold">{b.name}</span>{' '}
-                                    <span className="text-xs text-gray-500">({b.price.toLocaleString()}원)</span>
+                                    <span className="text-xs text-gray-500">
+                                        ({b.price.toLocaleString()}원)
+                                    </span>
                                 </div>
                                 <div className="flex items-center gap-2">
                                     <span className="text-sm font-bold text-amber-700">
                                         남은 수량: {b.remain_qty}개
                                     </span>
                                     <button
+                                        type="button"
                                         onClick={() => handleAdjustRemain(b.id, b.remain_qty, -1)}
                                         className="w-7 h-7 bg-gray-200 rounded font-bold"
                                     >
                                         -
                                     </button>
                                     <button
+                                        type="button"
                                         onClick={() => handleAdjustRemain(b.id, b.remain_qty, 1)}
                                         className="w-7 h-7 bg-gray-200 rounded font-bold"
                                     >
                                         +
                                     </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleDeleteBread(b.id, b.name)}
+                                        className="text-xs text-red-600 hover:underline ml-1"
+                                    >
+                                        삭제
+                                    </button>
                                 </div>
                             </div>
                         ))}
+                        {breads.length === 0 && (
+                            <p className="text-xs text-gray-400 text-center py-4">
+                                위의 빠른 메뉴 버튼을 누르거나 직접 입력해 오늘의 빵을 등록해 주세요.
+                            </p>
+                        )}
                     </div>
                 </section>
             )}
@@ -446,6 +554,7 @@ export default function AdminPage() {
                                 <div className="flex gap-1.5">
                                     {q.status === 'WAITING' && (
                                         <button
+                                            type="button"
                                             onClick={() => handleQueueStatus(q.id, 'CALLED')}
                                             className="bg-red-500 hover:bg-red-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
                                         >
@@ -454,6 +563,7 @@ export default function AdminPage() {
                                     )}
                                     {q.status !== 'COMPLETED' && (
                                         <button
+                                            type="button"
                                             onClick={() => handleQueueStatus(q.id, 'COMPLETED')}
                                             className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
                                         >
@@ -482,6 +592,7 @@ export default function AdminPage() {
                         {closedReports.map((rep) => (
                             <button
                                 key={rep.id}
+                                type="button"
                                 onClick={() => loadReportDetail(rep.id)}
                                 className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${selectedReportId === rep.id
                                         ? 'bg-gray-900 text-white border-gray-900'
@@ -504,6 +615,7 @@ export default function AdminPage() {
                                 </h3>
                             </div>
                             <button
+                                type="button"
                                 onClick={() => {
                                     setSelectedReportId(null);
                                     setReportDetail(null);

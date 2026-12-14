@@ -13,18 +13,15 @@ export default function CustomerPage() {
   const [aheadCount, setAheadCount] = useState<number>(0);
   const [loading, setLoading] = useState(false);
 
-  // 예약 직후 단 1회만 노출되는 일회성 수령 코드
   const [oneTimeReceipt, setOneTimeReceipt] = useState<{
     queueNumber: number;
     pickupCode: string;
   } | null>(null);
 
-  // 호출 팝업 알림 상태 및 이전 상태 추적
   const [showCallModal, setShowCallModal] = useState(false);
   const prevStatusRef = useRef<string | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
-  // 운영자가 설정한 1인 최대 구매 개수 (기본 4개)
   const maxTotalQty = session?.max_qty_per_person ?? 4;
 
   const unlockAudio = () => {
@@ -86,6 +83,19 @@ export default function CustomerPage() {
     setSession(sess);
 
     if (sess) {
+      // 새 회차가 시작되었으면 이전 회차에 저장된 대기번호 자동 초기화
+      const savedSessionId = localStorage.getItem('mySessionId');
+      if (savedSessionId && Number(savedSessionId) !== sess.id) {
+        localStorage.removeItem('myQueueNum');
+        localStorage.removeItem('mySessionId');
+        setMyQueueNum(null);
+        setLookupNum('');
+        setMyQueueInfo(null);
+        setOneTimeReceipt(null);
+        prevStatusRef.current = null;
+        return;
+      }
+
       if (sess.is_open) {
         const { data: breadList } = await supabase
           .from('breads')
@@ -128,6 +138,8 @@ export default function CustomerPage() {
         } else {
           setAheadCount(0);
         }
+      } else {
+        setMyQueueInfo(null);
       }
     }
   };
@@ -144,6 +156,7 @@ export default function CustomerPage() {
     fetchData();
     const timer = setInterval(fetchData, 5000);
     return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [myQueueNum, lookupNum]);
 
   const totalSelectedQty = Object.values(cart).reduce((sum, q) => sum + q, 0);
@@ -200,6 +213,7 @@ export default function CustomerPage() {
 
       localStorage.setItem('lastReserveTime', String(Date.now()));
       localStorage.setItem('myQueueNum', String(issuedNum));
+      localStorage.setItem('mySessionId', String(session.id));
 
       prevStatusRef.current = 'WAITING';
       setCart({});
@@ -228,7 +242,6 @@ export default function CustomerPage() {
       onClick={unlockAudio}
       className="min-h-screen bg-amber-50 p-4 max-w-md mx-auto font-sans text-gray-800 relative"
     >
-      {/* 예약 완료 직후 단 1회만 표시되는 수령 코드 안내 모달 */}
       {oneTimeReceipt && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border-4 border-amber-500">
@@ -264,7 +277,6 @@ export default function CustomerPage() {
         </div>
       )}
 
-      {/* 호출 시 전체화면 팝업 알림 모달 */}
       {showCallModal && myQueueInfo && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl border-4 border-red-500 animate-bounce">
@@ -296,7 +308,6 @@ export default function CustomerPage() {
         </p>
       </header>
 
-      {/* 내 대기번호 조회 */}
       <section className="bg-white p-4 rounded-2xl shadow mb-4">
         <h2 className="font-bold text-sm text-gray-600 mb-2">내 대기 순서 확인</h2>
         <div className="flex gap-2 mb-3">
@@ -375,7 +386,6 @@ export default function CustomerPage() {
         )}
       </section>
 
-      {/* 오늘의 빵 목록 및 남은 수량 / 품절 */}
       <section className="bg-white p-4 rounded-2xl shadow mb-4">
         <div className="flex justify-between items-center mb-3">
           <h2 className="font-bold text-base">오늘의 빵 메뉴</h2>
@@ -440,7 +450,6 @@ export default function CustomerPage() {
         )}
       </section>
 
-      {/* 결제 영역 */}
       {session?.is_open && (
         <section className="bg-white p-4 rounded-2xl shadow">
           <div className="flex justify-between text-sm mb-2">
